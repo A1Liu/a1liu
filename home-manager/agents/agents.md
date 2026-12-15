@@ -25,7 +25,7 @@
  - Never add "what" or narration comments (e.g., `// Load the file`).
  - If code is not self-explanatory through naming alone, refactor the code or test it instead of adding a comment.
  - Code documentation should be short: docstrings one or two lines, no `:param:` blocks.
- - IaC should have zero comments unless a comment explicitly requested by the user.
+ - IaC should have zero comments unless a comment is explicitly requested by the user.
  - Make every change in a fresh worktree off `main`. Never edit the primary checkout's current branch.
  - If local checks cannot verify a change, wait for CI. Never report inferred results as verified.
  - After finishing a changeset and getting confirmation from the user, open a draft PR and initiate a code review in a subagent.
