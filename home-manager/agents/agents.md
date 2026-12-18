@@ -28,5 +28,5 @@
 - IaC should have zero comments unless a comment is explicitly requested by the user.
 - Make every change in a fresh worktree off `main`. Never edit the primary checkout's current branch.
 - If local checks cannot verify a change, wait for CI. Never report inferred results as verified.
-- After finishing a changeset and getting confirmation from the user, open a draft PR and initiate a code review in a subagent.
+- After finishing a changeset, initiate a code review in a subagent, and open a draft PR
 - Always open PRs as draft. Never re-draft one the user marked ready.
