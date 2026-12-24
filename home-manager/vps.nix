@@ -1,4 +1,4 @@
-{ config, lib, pkgs, ... }:
+{ lib, pkgs, ... }:
 
 # The VPS: a headless AlmaLinux box that runs Claude Code sessions in a tmux
 # session (`claude remote-control`), as the unprivileged `aliu`. Agents work out
@@ -34,33 +34,7 @@
 
     bubblewrap
     socat
-    (writeShellScriptBin "memcap" ''
-      limit="$1"
-      shift
-      exec systemd-run --user --scope --quiet --slice=claude.slice \
-        -p MemoryMax="$limit" -- "$@"
-    '')
   ];
-
-  systemd.user.slices.claude = {
-    Unit.Description = "Claude Code sessions";
-    Slice = {
-      MemoryHigh = "60%";
-      MemoryMax = "70%";
-    };
-  };
-
-  systemd.user.services.claude-remote-control = {
-    Unit.Description = "Claude Code Remote Control server";
-    Service = {
-      Slice = "claude.slice";
-      WorkingDirectory = config.aliu.repoDir;
-      ExecStart = "${pkgs.zsh}/bin/zsh -ic 'exec ${config.home.homeDirectory}/.local/bin/claude remote-control'";
-      Restart = "always";
-      RestartSec = 30;
-    };
-    Install.WantedBy = [ "default.target" ];
-  };
 
   # The shared tmux.conf wraps the shell in `reattach-to-user-namespace`, which
   # is MacOS-only. Last `set` wins, so this undoes it.
