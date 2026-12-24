@@ -1,4 +1,4 @@
-{ lib, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 # The VPS: a headless AlmaLinux box that runs Claude Code sessions in a tmux
 # session (`claude remote-control`), as the unprivileged `aliu`. Agents work out
@@ -23,6 +23,12 @@
     jq
     wget
     zsh
+    (writeShellScriptBin "memcap" ''
+      limit="$1"
+      shift
+      exec systemd-run --user --scope --quiet --slice=claude.slice \
+        -p MemoryMax="$limit" -- "$@"
+    '')
 
     # Programming languages
     nodejs_22
@@ -38,4 +44,24 @@
   programs.tmux.extraConfig = lib.mkAfter ''
     set -g default-command "$SHELL"
   '';
+
+  systemd.user.slices.claude = {
+    Unit.Description = "Claude Code sessions";
+    Slice = {
+      MemoryHigh = "60%";
+      MemoryMax = "70%";
+    };
+  };
+
+  systemd.user.services.claude-remote-control = {
+    Unit.Description = "Claude Code Remote Control server";
+    Service = {
+      Slice = "claude.slice";
+      WorkingDirectory = config.aliu.repoDir;
+      ExecStart = "${pkgs.zsh}/bin/zsh -ic 'exec ${config.home.homeDirectory}/.local/bin/claude remote-control'";
+      Restart = "always";
+      RestartSec = 30;
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
 }
