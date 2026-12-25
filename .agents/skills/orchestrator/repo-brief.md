@@ -14,7 +14,7 @@ Task `<task id>`: <title>
 - The repo may be public. Keep task details, people's names and private
   links out of code, commits and PR descriptions unless the change needs them.
 - Write only inside your worktree. Don't edit `~/.claude`, any Claude
-  settings file, or the Beads store in `~/.local/share/beads`.
+  settings file, or `~/.local/share/orchestrator`.
 - Don't start sessions. Use subagents for side tasks.
 - Don't change the machine: no `sudo`, `systemctl`, `home-manager switch` or
   `just switch`. Send root steps to the orchestrator.

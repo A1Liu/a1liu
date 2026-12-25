@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+[ $# -eq 1 ] || { echo "usage: task-list <scope>" >&2; exit 2; }
+tasks() {
+  "$(dirname "$0")/tasks" "$1" "${@:2}"
+}
+
 jq -rn \
-  --argjson all "$(bd list --json --limit 0)" \
-  --argjson ready "$(bd ready --json --limit 0)" \
-  --argjson blocked "$(bd blocked --json)" '
+  --argjson all "$(tasks "$1" list --json --limit 0)" \
+  --argjson ready "$(tasks "$1" ready --json --limit 0)" \
+  --argjson blocked "$(tasks "$1" blocked --json)" '
   ($ready | map({ key: .id, value: true }) | from_entries) as $is_ready
   | ($blocked | map({ key: .id, value: (.blocked_by // []) }) | from_entries) as $blockers
   | def needs_user: (.labels // []) | index("needs-user") != null;
