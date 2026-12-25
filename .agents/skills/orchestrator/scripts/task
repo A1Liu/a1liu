@@ -49,12 +49,17 @@ https_url() {
     | grep -E '^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._-]+)+$' || true
 }
 
+repo_dir() {
+  "$(dirname "$0")/repo" dir "$1" 2>/dev/null
+}
+
 repo_urls() {
-  local repo url
+  local repo dir url
   tasks list --json --limit 0 \
     | jq -r '[.[].labels // [] | .[] | select(startswith("repo:")) | ltrimstr("repo:")] | unique[]' \
     | while IFS= read -r repo; do
-        url=$(https_url "$(git -C "$HOME/code/$repo" remote get-url origin 2>/dev/null || true)")
+        dir=$(repo_dir "$repo") || continue
+        url=$(https_url "$(git -C "$dir" remote get-url origin 2>/dev/null || true)")
         [ -z "$url" ] || jq -n --arg repo "$repo" --arg url "$url" '{ ($repo): $url }'
       done | jq -s 'add // {}'
 }
@@ -152,8 +157,8 @@ query() {
 case "$command" in
   todo)
     need $# 2
-    [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || { echo "bad repo name: $1" >&2; exit 2; }
-    tasks q -l "$todo_label,repo:$1" -- "$2"
+    repo=$("$(dirname "$0")/repo" label "$1")
+    tasks q -l "$todo_label,repo:$repo" -- "$2"
     ;;
   user)
     need $# 1 2
@@ -177,7 +182,7 @@ case "$command" in
   next)
     need $# 0
     query next | while IFS=$'\t' read -r id repo; do
-      [ ! -d "$HOME/code/$repo" ] || printf '%s\t%s\n' "$id" "$repo"
+      if dir=$(repo_dir "$repo") && [ -d "$dir" ]; then printf '%s\t%s\n' "$id" "$repo"; fi
     done
     ;;
   start)

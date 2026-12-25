@@ -245,10 +245,8 @@ refuse() {
     echo "only the user's session starts the orchestrator"
     return
   fi
-  if [ -n "$repo" ]; then
-    [[ "$repo" =~ ^$HOME/code/[A-Za-z0-9_][A-Za-z0-9._-]*$ && "$repo" != *-worktrees ]] \
-      && [ "$(realpath -e "$repo" 2>/dev/null)" = "$repo" ] \
-      || { echo "repos live in $HOME/code/<repo>"; return; }
+  if [ -n "$repo" ] && ! "$here/repo" name "$repo" 2>&1 >/dev/null; then
+    return
   fi
   return 1
 }

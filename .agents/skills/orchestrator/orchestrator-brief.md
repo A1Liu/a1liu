@@ -54,6 +54,12 @@ only your scope.
 `task` below is `scripts/task <scope>`; run it with no command for its usage.
 Change task state only through it. Use `scripts/tasks` for reads and `kv`.
 
+A `<repo>` is the main checkout's path under `~/code`, such as `foo` or
+`repos/foo`. Each part holds letters, digits, `.`, `_` and `-`, starts with a
+letter, digit or `_`, and does not end in `-worktrees`. It may pass through
+symlinks if the real path follows the same rules under `~/code`. `todo` labels
+the task with that real path, so one repo has one label.
+
 | When | Run |
 | --- | --- |
 | The user asks for repo work | `todo <repo> "<title>"`. It waits for the user's go |
@@ -101,8 +107,9 @@ Start one for a task:
    `~/.local/share/orchestrator/<scope>/prompts/<task id>.md`.
 3. `scripts/child <scope> start ~/code/<repo> <task id> <prompt file>`. It
    makes the worktree `~/code/<repo>-worktrees/<task id>` on branch
-   `<task id>` off `origin/main`, and starts the child there. It refuses
-   with `wait` when two children already run in any scope, or when
+   `<task id>` off `origin/main`, and starts the child there. When
+   `~/code/<repo>` is a symlink, the worktree goes beside its real path. It
+   refuses with `wait` when two children already run in any scope, or when
    `scripts/admit` finds too little memory; leave the task queued and try later.
    Otherwise it prints the session id and the claude.ai link. If it reports a
    folder trust prompt, ask the user. Once they agree,
