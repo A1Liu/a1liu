@@ -21,6 +21,7 @@ usage: task <scope> <command>
   rework <id>                          the user sent it back to the child
   done <id> [reason]                   close it
   list                                 the task list, as markdown
+  sync                                 move tasks by their GitHub PR's state
 EOF
   exit 2
 }
@@ -56,6 +57,87 @@ repo_urls() {
         url=$(https_url "$(git -C "$HOME/code/$repo" remote get-url origin 2>/dev/null || true)")
         [ -z "$url" ] || jq -n --arg repo "$repo" --arg url "$url" '{ ($repo): $url }'
       done | jq -s 'add // {}'
+}
+
+pr_get() {
+  {
+    echo 'header = "Accept: application/vnd.github+json"'
+    [ -z "$2" ] || echo "header = \"$2\""
+  } | curl -fsSL --max-time 20 -K - "$1" 2>/dev/null \
+    | jq -er 'select(.state) | [.state, (.merged_at // ""), .draft, .number] | map(tostring) | join("\u001f")'
+}
+
+pr_state() {
+  local api auth=""
+  [[ "$1" =~ ^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([0-9]+)$ ]] || return 1
+  api="https://api.github.com/repos/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}/pulls/${BASH_REMATCH[3]}"
+  if [ -n "${GH_TOKEN:-}" ]; then
+    auth="Authorization: Bearer $GH_TOKEN"
+  elif [ -n "${PERSONAL_ACCESS_TOKEN:-}" ]; then
+    auth="Authorization: Basic $(printf 'x-access-token:%s' "$PERSONAL_ACCESS_TOKEN" | base64 -w0)"
+  fi
+  { [ -n "$auth" ] && pr_get "$api" "$auth"; } || pr_get "$api" ""
+}
+
+field() {
+  jq -r "$1" <<<"$row"
+}
+
+sync_task() {
+  local id url state merged_at draft number ready="" open=0 closed=() merged=() reason
+  id=$(field .id)
+  for url in $(field '.urls[]'); do
+    if ! IFS=$'\x1f' read -r state merged_at draft number < <(pr_state "$url"); then
+      echo "$id: could not read $url" >&2
+      return
+    fi
+    if [ "$state" = closed ] && [ -n "$merged_at" ]; then
+      merged+=("#$number")
+    elif [ "$state" = closed ]; then
+      closed+=("#$number")
+    elif [ "$draft" = false ]; then
+      ready=$url
+    else
+      open=1
+    fi
+  done
+  if [ -z "$ready" ] && [ "$open" = 0 ] && [ ${#merged[@]} -gt 0 ]; then
+    tasks close "$id" --force -r "Merged as ${merged[*]}" >/dev/null
+    echo "$id: done, merged as ${merged[*]}"
+    return
+  fi
+  if [ -z "$ready" ] && [ "$open" = 0 ]; then
+    reason="PR closed without merging: ${closed[*]}"
+    [ "$(field '.synced_closed')" = "$reason" ] && return
+    tasks update "$id" -s blocked --metadata "$(metadata --arg stuck "$reason" --arg synced_closed "$reason")" \
+      --append-notes "stuck: $reason" >/dev/null
+    echo "$id: stuck, $reason"
+    return
+  fi
+  if [ "$(field .sync_stuck)" = true ]; then
+    tasks update "$id" -s in_progress --unset-metadata stuck --unset-metadata synced_closed >/dev/null
+    echo "$id: in progress, a PR is open"
+  fi
+  if [ -n "$ready" ] && [ "$(field .review)" = false ] && [ "$(field .synced_review)" != "$ready" ] \
+    && { [ "$(field .status)" = in_progress ] || [ "$(field .sync_stuck)" = true ]; }; then
+    tasks update "$id" --add-label "$review_label" --metadata "$(metadata --arg synced_review "$ready")" >/dev/null
+    echo "$id: ready for review, $ready"
+  fi
+}
+
+sync() {
+  local list rows row
+  local -a ids
+  list=$(tasks list --json --limit 0)
+  mapfile -t ids < <(jq -r '.[] | select(.status != "closed") | .id' <<<"$list")
+  [ ${#ids[@]} -gt 0 ] || return 0
+  rows=$(tasks show "${ids[@]}" --json)
+  rows=$(jq -c -L "$(dirname "$0")" \
+    --arg user "$user_label" --arg todo "$todo_label" --arg review "$review_label" \
+    --argjson all null --argjson blocked null --argjson repos null 'include "task"; pr_rows' <<<"$rows")
+  while IFS= read -r row; do
+    [ -z "$row" ] || sync_task
+  done <<<"$rows"
 }
 
 query() {
@@ -117,6 +199,7 @@ case "$command" in
     need $# 2
     tasks update "$1" -s in_progress --add-label "$review_label" --unset-metadata stuck \
       --external-ref "$2" --append-notes "pr: $2" >/dev/null
+    tasks update "$1" --metadata "$(metadata --arg synced_review "$2")" >/dev/null
     ;;
   rework)
     need $# 1
@@ -130,6 +213,10 @@ case "$command" in
     need $# 0
     repos=$(repo_urls)
     query list
+    ;;
+  sync)
+    need $# 0
+    sync
     ;;
   *) usage ;;
 esac
