@@ -50,7 +50,7 @@ start() {
     return
   fi
   local args=(remote-control --spawn worktree --capacity 2 --no-create-session-in-dir)
-  if [ "$repo" != aliu ]; then
+  if [ "$repo" != "$orchestrator_repo" ]; then
     write_policy "$repo"
     args+=(--settings "$policy_dir/$repo.json")
   fi
@@ -77,7 +77,7 @@ sync() {
     [ -n "$repo" ] && { start "$repo" || true; }
   done <<< "$wanted"
   for repo in $(running); do
-    [ "$repo" = aliu ] && continue
+    [ "$repo" = "$orchestrator_repo" ] && continue
     grep -qxF "$repo" <<< "$wanted" || stop "$repo"
   done
 }
