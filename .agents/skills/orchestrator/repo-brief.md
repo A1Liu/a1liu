@@ -6,17 +6,17 @@ Task `<task id>`: <title>
 <what done looks like, links, constraints>
 
 - You start in your own worktree, on branch `<task id>` off `origin/main`.
-  Your sandbox lets you write only to it, the repo's git store, caches and
-  temp files.
+  Write only inside it.
 - Each change goes on a fresh branch off the latest `origin/main`, as its own
   draft PR: `git fetch origin main && git switch --no-track -c <branch> origin/main`.
-- Push with `git push origin <branch>`. The sandbox blocks writes to git
-  config, so `-u` and branch tracking fail.
 - Follow the repo's AGENTS.md or CLAUDE.md.
 - The repo may be public. Keep task details, people's names and private
   links out of code, commits and PR descriptions unless the change needs them.
+- Don't edit `~/.claude`, any Claude settings file, or
+  `~/.local/share/orchestrator`.
 - Don't start sessions. Use subagents for side tasks.
-- Send root steps and machine changes to the orchestrator.
+- Don't change the machine: no `sudo`, `systemctl`, `home-manager switch` or
+  `just switch`. Send root steps to the orchestrator.
 - Report to the orchestrator with `SendMessage` to `<orchestrator name>`
   (load it with ToolSearch if needed), not `send_message`. Send the PR link as
   it opens, any blocker at once, and anything the user must do (root steps,

@@ -37,7 +37,7 @@ When `link` says Claude exited, or the window is gone:
 
 1. `scripts/child <scope> stop orchestrator`, if the window still exists.
 2. `scripts/child <scope> resume <main checkout> orchestrator <id>`, with the
-   id from `~/.local/share/orchestrator/.briefs/<scope>/orchestrator.session`.
+   id from `scripts/tasks <scope> kv get orchestrator-session`.
 
 ## Hand it a task
 
