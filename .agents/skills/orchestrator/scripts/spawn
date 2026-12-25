@@ -13,7 +13,7 @@ checkout=$(dirname "$common")
 scope=$1 repo=${2:-}
 
 if [ -n "$repo" ]; then
-  [[ "$repo" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || { echo "bad repo name: $repo" >&2; exit 2; }
+  repo=$("$here/repo" label "$repo")
   rule="Take only tasks for \`$repo\`, labelled \`repo:$repo\`."
 else
   rule="Take tasks for any repo."

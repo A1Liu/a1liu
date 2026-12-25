@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  echo "usage: repo dir <repo> | label <repo> | name <dir>" >&2
+  exit 2
+}
+
+code="$HOME/code"
+part='[A-Za-z0-9_][A-Za-z0-9._-]*'
+
+valid() {
+  [[ "$1" =~ ^$part(/$part)*$ && "/$1/" != *-worktrees/* ]]
+}
+
+dir() {
+  valid "$1" || { echo "bad repo: $1 (a path under ~/code, outside any *-worktrees)" >&2; exit 2; }
+  echo "$code/$1"
+}
+
+name() {
+  local real root
+  real=$(realpath -e "$1" 2>/dev/null) && root=$(realpath -e "$code") \
+    && [[ "$1" == "$code/"* && "$real" == "$root/"* ]] && valid "${1#"$code/"}" && valid "${real#"$root/"}" \
+    || { echo "repos live in $code/<repo>, outside any *-worktrees, and resolve there" >&2; exit 2; }
+  echo "${real#"$root/"}"
+}
+
+case "${1:-}" in
+  dir) [ $# -eq 2 ] || usage; dir "$2" ;;
+  label)
+    [ $# -eq 2 ] || usage
+    path=$(dir "$2")
+    if [ -e "$path" ]; then name "$path"; else echo "$2"; fi
+    ;;
+  name) [ $# -eq 2 ] || usage; name "$2" ;;
+  *) usage ;;
+esac

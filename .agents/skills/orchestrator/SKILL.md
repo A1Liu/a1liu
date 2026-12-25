@@ -22,7 +22,8 @@ runs from the repo's main checkout, even when you run `spawn` from a worktree.
    second one.
 2. `scripts/spawn <scope> [<repo>]`. It creates the scope if it is missing,
    fills in the brief, and starts the session in window `orchestrator` of tmux
-   session `orch-<scope>`. Pass `<repo>` to limit it to tasks for that repo.
+   session `orch-<scope>`. Pass `<repo>`, the repo's path under `~/code` such
+   as `foo` or `repos/foo`, to limit it to tasks for that repo.
 3. It prints the session id and the claude.ai link. Give the user the link.
    - A folder trust prompt: ask the user, then run
      `scripts/child <scope> trust orchestrator`.
