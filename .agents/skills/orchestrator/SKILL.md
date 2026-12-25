@@ -72,8 +72,8 @@ server. Each idle server holds about 65 MB.
 
 This skill's `scripts/task-list` prints the list as markdown: Needs Albert,
 Blocked, In progress, Ready. Replace the body of the task-list Claude Doc
-with it. `bd kv get task-list-doc` holds the doc link. If it is unset, create the doc,
-then `bd kv set task-list-doc <link>`.
+with it. `bd kv get task-list-doc` holds the doc link. If it is unset, create
+the doc, then `bd kv set task-list-doc <link>`.
 
 ## Workflows
 
