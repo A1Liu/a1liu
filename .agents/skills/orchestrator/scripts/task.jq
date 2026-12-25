@@ -1,0 +1,56 @@
+def has_label($l): (.labels // []) | index($l) != null;
+def repo: [(.labels // [])[] | select(startswith("repo:")) | ltrimstr("repo:")] | first;
+def active: .status == "in_progress" or .status == "hooked" or .status == "blocked";
+
+def blockers: $blocked | map({ key: .id, value: (.blocked_by // []) }) | from_entries;
+def tasks: [$all[] | select(.status != "deferred" and .status != "pinned")];
+
+def category($blockers):
+  if has_label($user) then "user"
+  elif .status == "blocked" then "blocked"
+  elif has_label($review) then "review"
+  elif has_label($todo) then "todo"
+  elif $blockers[.id] // [] | length > 0 then "blocked"
+  elif active or .status == "open" then "progress"
+  else "other" end;
+
+def next:
+  blockers as $blockers
+  | tasks as $tasks
+  | [$tasks[] | select(active and (has_label($user) | not)) | repo] as $busy
+  | [$tasks[] | select(category($blockers) == "progress" and .status == "open" and repo != null and (repo as $r | $busy | index($r) | not))]
+  | sort_by(.priority, .created_at) | group_by(repo) | map(first) | sort_by(.priority, .created_at)[]
+  | "\(.id)\t\(repo)";
+
+def link($text; $url): if $url | type == "string" and startswith("https://") then "[\($text)](\($url))" else $text end;
+def pr_url: .external_ref // "" | select(startswith("https://"));
+def pr: pr_url | link(capture("/(?<r>[^/]+)/pull/(?<n>[0-9]+)") // {} | if .n then "\(.r)#\(.n)" else "PR" end; .);
+def session: .metadata.session_url // empty | link("session"; .);
+def ref: "`\(.id)` " + link(.title; pr_url // .metadata.session_url);
+def row: "- `\(.id)` \(.title)";
+
+def list:
+  blockers as $blockers
+  | tasks as $tasks
+  | ($all | map({ key: .id, value: . }) | from_entries) as $by_id
+  | def line:
+      . as $t
+      | ([row]
+         + [repo // empty | link(.; $repos[.])]
+         + [session] + [pr]
+         + [.metadata.stuck // empty | "stuck: \(.)"]
+         + [$blockers[.id] // [] | select(length > 0)
+            | "blocked by " + (map($by_id[.] // { id: ., title: "closed" } | ref) | join(", "))]
+         + [[$tasks[] | select($blockers[.id] // [] | index($t.id))] | select(length > 0)
+            | "blocks " + (map(ref) | join(", "))]
+         + [select(.status == "open" and category($blockers) == "progress") | "queued"]
+        ) | join(", ");
+    [
+      ["user", "User tasks"], ["todo", "Todo"], ["blocked", "Blocked"],
+      ["progress", "In progress"], ["review", "Ready for review"]
+    ] as $sections
+  | ($tasks | group_by(category($blockers))
+     | map({ key: (.[0] | category($blockers)), value: sort_by(.priority, .created_at) }) | from_entries) as $groups
+  | ["## Summary\n\n" + ($sections | map("- \(.[1]): \($groups[.[0]] // [] | length)") | join("\n")) + "\n"]
+    + ($sections | map("## \(.[1])\n\n" + ($groups[.[0]] // [] | map(line) | if length > 0 then join("\n") else "None." end) + "\n"))
+  | join("\n");
