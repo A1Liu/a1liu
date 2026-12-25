@@ -10,7 +10,12 @@ usage() {
 [ -d "$HOME/.local/share/orchestrator/$1/.beads" ] || { echo "no scope $1: see scope list, or scope new $1" >&2; exit 1; }
 scope="$1"
 tmux_session="orch-$scope"
+orchestrator=orchestrator
 shift
+
+title() {
+  if [ "$1" = "$orchestrator" ]; then echo "$scope-orchestrator"; else echo "$1"; fi
+}
 
 target() {
   echo "=$tmux_session:=$1"
@@ -98,7 +103,7 @@ link() {
     fi
     sleep 2
   done
-  echo "no link yet for $1: run child $scope link $1 later, or look for the session named $1 in claude.ai/code" >&2
+  echo "no link yet for $1: run child $scope link $1 later, or look for the session named $(title "$1") in claude.ai/code" >&2
   return 1
 }
 
@@ -115,14 +120,14 @@ EOS
 
 running_children() {
   tmux list-sessions -F '#{session_name}' 2>/dev/null | grep '^orch-' | while read -r session; do
-    tmux list-panes -s -t "=$session" -F '#{pane_current_command}'
-  done | grep -cvxE 'zsh|bash' || true
+    tmux list-panes -s -t "=$session" -F '#{window_name} #{pane_current_command}'
+  done | awk -v skip="$orchestrator" '$1 != skip && $2 != "zsh" && $2 != "bash"' | wc -l
 }
 
 admit() {
   exec 9> "$HOME/.local/share/orchestrator/.child.lock"
   flock 9
-  if (( $(running_children) >= 2 )); then
+  if [ "$1" != "$orchestrator" ] && (( $(running_children) >= 2 )); then
     echo "wait: two children already running" >&2
     exit 1
   fi
@@ -142,7 +147,7 @@ launch() {
   local mode="$1" dir="$2" name="$3" id="$4" prompt="${5:-}"
   tmux has-session -t "=$tmux_session" 2>/dev/null || tmux new-session -d -s "$tmux_session" 9>&-
   tmux new-window -d -t "$tmux_session:" -n "$name" -c "$dir" \
-    -e "CHILD_MODE=$mode" -e "CHILD_NAME=$name" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
+    -e "CHILD_MODE=$mode" -e "CHILD_NAME=$(title "$name")" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
     zsh -ic "$run_claude" 9>&-
   link "$name"
 }
@@ -151,7 +156,7 @@ start() {
   local id
   check "$1" "$2"
   [ -r "$3" ] || { echo "no prompt file $3" >&2; exit 1; }
-  admit
+  admit "$2"
   id=$(cat /proc/sys/kernel/random/uuid)
   echo "id: $id"
   launch start "$1" "$2" "$id" "$(realpath "$3")"
@@ -159,7 +164,7 @@ start() {
 
 resume() {
   check "$1" "$2"
-  admit
+  admit "$2"
   [[ "$3" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $3" >&2; exit 1; }
   launch resume "$1" "$2" "$3"
 }
