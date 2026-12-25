@@ -54,3 +54,17 @@ def list:
   | ["## Summary\n\n" + ($sections | map("- \(.[1]): \($groups[.[0]] // [] | length)") | join("\n")) + "\n"]
     + ($sections | map("## \(.[1])\n\n" + ($groups[.[0]] // [] | map(line) | if length > 0 then join("\n") else "None." end) + "\n"))
   | join("\n");
+
+def pr_pattern: "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$";
+def pr_urls:
+  (.external_ref // "") as $ref
+  | if $ref != "" and ($ref | test(pr_pattern) | not) then []
+    else [([$ref] + [(.notes // "") | scan("pr: (\\S+)") | .[0]])[] | select(test(pr_pattern))] | unique end;
+def pr_rows:
+  .[]
+  | select(.status != "closed")
+  | { id, status, review: has_label($review),
+      sync_stuck: (.status == "blocked" and (.metadata.synced_closed // "") != "" and .metadata.stuck == .metadata.synced_closed),
+      synced_closed: (.metadata.synced_closed // ""), synced_review: (.metadata.synced_review // ""),
+      urls: pr_urls }
+  | select(.urls | length > 0);

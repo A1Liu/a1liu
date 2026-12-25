@@ -62,22 +62,26 @@ Change task state only through it. Use `scripts/tasks` for reads and `kv`.
 | A child cannot go on | `stuck <task> "<reason>"` |
 | A child opens or updates its PR | `review <task> <PR URL>` |
 | The user sends it back | `rework <task>`, then message the child |
-| The user says the task is finished | `done <task> ["<one line>"]`. An open PR is not done |
+| The user says the task is finished | `done <task> ["<one line>"]`. An open PR is not done; `sync` closes a task whose PR merged |
 
 ## Each time you wake
 
-1. `task list`, `ListAgents` and
+1. `task sync`. It reads each task's PRs from GitHub. When none is open and
+   one merged, it closes the task: stop that task's child with `scripts/child <scope> stop`.
+   When all closed unmerged, the task is stuck. A newly ready
+   PR marks it ready for review, but never undoes `rework`.
+3. `task list`, `ListAgents` and
    `tmux list-windows -t =orch-<scope>`. When a started task's window or
    session is gone, resume it with `scripts/child <scope> resume`. If that
    fails, run `task stuck` with the reason.
-2. `list_triggers` with `include_completed: true`. When you create a
+4. `list_triggers` with `include_completed: true`. When you create a
    scheduled task, including a `send_later` reminder, run
    `scripts/trigger <scope> mine <id>`. For each listed id,
    `scripts/trigger <scope> owner <id>` names the scope that recorded it. An id
    with no owner that is over 10 minutes old came from a child: add one
    `user` task to review it, then `scripts/trigger <scope> reported <id>`.
    The wait leaves another orchestrator time to record its own.
-3. Refresh the task list (below).
+5. Refresh the task list (below).
 
 ## Sessions
 
