@@ -31,6 +31,9 @@
     # psql, for the test databases. The running cluster is the system postgres
     # under /var/lib/pgsql, which only `postgres` and root can administer.
     postgresql
+
+    bubblewrap
+    socat
   ];
 
   # The shared tmux.conf wraps the shell in `reattach-to-user-namespace`, which
