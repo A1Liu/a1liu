@@ -5,11 +5,9 @@ Task `<task id>`: <title>
 
 <what done looks like, links, constraints>
 
-- If `<repo>` is the repo you started in, branch off the latest main first:
-  `git fetch origin main && git switch -c <branch> origin/main`.
-- Otherwise make your own worktree and work only there. Clone into
-  `~/code/<repo>` first if it is missing:
-  `git -C ~/code/<repo> fetch origin main && git -C ~/code/<repo> worktree add ~/code/<repo>-worktrees/<branch> -b <branch> origin/main`.
+- You start in the repo's main checkout. Never edit it. Make your own
+  worktree first, then work only there:
+  `git fetch origin main && git worktree add ~/code/<repo>-worktrees/<branch> -b <branch> origin/main`.
 - Each change goes on a fresh branch off the latest `origin/main`, as its own
   draft PR.
 - Follow the repo's AGENTS.md or CLAUDE.md.
@@ -25,3 +23,5 @@ Task `<task id>`: <title>
   it opens, any blocker at once, and anything the user must do (root steps,
   approvals, secrets) as a separate line.
 - Push checks to CI rather than running heavy builds here: memory is tight.
+  If you must run `tsc`, set `NODE_OPTIONS=--max-old-space-size=384`.
+- When done or blocked, report by name, then stop and wait.

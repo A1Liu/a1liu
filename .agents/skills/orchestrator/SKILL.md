@@ -24,8 +24,9 @@ state and references to their output.
 - Work one task at a time per repo. Use a fork subagent for a quick side task
   that needs your context.
 - Message sessions on this machine with `SendMessage`, addressed by the name
-  `ListAgents` shows. It raises no permission card. Use `send_message` only for
-  sessions elsewhere.
+  `ListAgents` shows; sessions rename themselves, so check it first. Pass
+  `notify_when_idle: true` to hear when a child finishes. Use `send_message`
+  only for sessions elsewhere.
 
 ## Task conventions
 
@@ -40,9 +41,10 @@ state and references to their output.
 
 ## Each time you wake
 
-1. `bd ready`, `bd blocked`, and `list_sessions` with `children: true`. When a
-   task's session has `status_bucket` failed, set the task to blocked with a
-   note saying why.
+1. `bd ready`, `bd blocked`, `ListAgents` and `tmux list-windows -t children`.
+   When an in-progress task's window or session is gone, resume it with
+   `scripts/child resume`. If that fails, set the task to blocked with a note
+   saying why.
 2. `list_triggers` with `include_completed: true`. When you create a
    scheduled task, including a `send_later` reminder, record its id with
    `bd kv set trigger:<id> mine`. Any id with no `trigger:<id>` key came from
@@ -50,23 +52,32 @@ state and references to their output.
    `bd kv set trigger:<id> reported`.
 3. Refresh the task list (below).
 
-## Starting a session for a task
+## Sessions
+
+Children run in tmux windows through this skill's `scripts/child`, each a
+Remote Control session the user can open. Run at most two at once.
+
+Start one for a task:
 
 1. Pick from `bd ready --exclude-label needs-user`. Skip a task whose repo
    already has one in progress: `bd list -s in_progress -l repo:<repo>`.
 2. Check memory with `free -m`. Start a session only when `available` plus
    half of the free swap is at least 900 MB. Otherwise leave the task ready and
    try later.
-3. `list_environments`. Use the bridge environment, the newest by
-   `created_at` if there are several. Every session starts in a worktree of
-   that server's repo.
-4. `create_session` in that environment, with
-   [repo-brief.md](repo-brief.md) filled in as the prompt and the task title as
-   the session title. Put your own `ListAgents` name in the brief.
-5. Record the session id on the task.
+3. Fill in [repo-brief.md](repo-brief.md), with your own `ListAgents` name,
+   and write it to `~/.local/state/orchestrator/<task id>.md`, outside every
+   repo.
+4. `scripts/child start ~/code/<repo> <task id> <prompt file>`. It prints the
+   session id and the claude.ai link. If it reports a folder trust prompt, ask
+   the user before accepting it.
+5. Record the session id and link on the task with `--append-notes`.
 
-Never start a session for a task in this repo: do it yourself, through a
-subagent with `isolation: worktree`.
+Then:
+
+- Resume: `scripts/child resume ~/code/<repo> <task id> <session id>`.
+- Link again: `scripts/child link <task id>`.
+- Close: `scripts/child stop <task id>`, only once the user says the task is
+  finished. A child that opened its PR waits for review, not for closing.
 
 ## Child scope
 
@@ -75,7 +86,7 @@ spawn, check that the task needs nothing past them:
 
 - Write only inside its own worktree of the target repo.
 - No edits to `~/.claude`, any Claude settings file, or the Beads store.
-- No `create_session`. Subagents only.
+- No new sessions. Subagents only.
 - Nothing that changes the machine: no `sudo`, `systemctl`,
   `home-manager switch` or `just switch`. Root steps go to the user.
 

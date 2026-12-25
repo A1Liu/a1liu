@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  echo "usage: child start <dir> <name> <prompt file> | resume <dir> <name> <id> | link <name> | stop <name>" >&2
+  exit 2
+}
+
+tmux_session=children
+
+pane() {
+  tmux capture-pane -p -J -t "$tmux_session:$1"
+}
+
+link() {
+  local url=""
+  for _ in $(seq 30); do
+    url=$(pane "$1" | grep -o 'https://claude.ai/code/[^ ]*' | tail -1 || true)
+    [ -n "$url" ] && break
+    if pane "$1" | grep -qi 'trust'; then
+      echo "waiting on a folder trust prompt: ask the user" >&2
+      return 1
+    fi
+    sleep 2
+  done
+  echo "${url:-no link yet}"
+}
+
+run_claude=$(cat <<'EOS'
+if [ "$CHILD_MODE" = resume ]; then
+  set -- --resume "$CHILD_ID"
+else
+  set -- --session-id "$CHILD_ID" "$(cat "$CHILD_PROMPT")"
+fi
+"$HOME/.local/bin/claude" --remote-control "$CHILD_NAME" --permission-mode auto "$@"
+exec zsh
+EOS
+)
+
+check() {
+  [ -d "$1" ] || { echo "no directory $1" >&2; exit 1; }
+  [[ "$2" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad name: $2" >&2; exit 1; }
+}
+
+launch() {
+  local mode="$1" dir="$2" name="$3" id="$4" prompt="${5:-}"
+  tmux has-session -t "=$tmux_session" 2>/dev/null || tmux new-session -d -s "$tmux_session"
+  tmux new-window -d -t "$tmux_session:" -n "$name" -c "$dir" \
+    -e "CHILD_MODE=$mode" -e "CHILD_NAME=$name" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
+    zsh -ic "$run_claude"
+  link "$name"
+}
+
+start() {
+  local id
+  check "$1" "$2"
+  [ -r "$3" ] || { echo "no prompt file $3" >&2; exit 1; }
+  id=$(cat /proc/sys/kernel/random/uuid)
+  echo "id: $id"
+  launch start "$1" "$2" "$id" "$(realpath "$3")"
+}
+
+resume() {
+  check "$1" "$2"
+  [[ "$3" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $3" >&2; exit 1; }
+  launch resume "$1" "$2" "$3"
+}
+
+stop() {
+  tmux send-keys -t "$tmux_session:$1" C-u
+  tmux send-keys -t "$tmux_session:$1" /exit Enter
+  for _ in $(seq 30); do
+    [ "$(tmux display-message -p -t "$tmux_session:$1" '#{pane_current_command}')" = zsh ] && break
+    sleep 2
+  done
+  tmux kill-window -t "$tmux_session:$1"
+  echo "stopped $1"
+}
+
+case "${1:-}" in
+  start) [ $# -eq 4 ] || usage; start "$2" "$3" "$4" ;;
+  resume) [ $# -eq 4 ] || usage; resume "$2" "$3" "$4" ;;
+  link) [ $# -eq 2 ] || usage; link "$2" ;;
+  stop) [ $# -eq 2 ] || usage; stop "$2" ;;
+  *) usage ;;
+esac
