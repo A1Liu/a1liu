@@ -7,7 +7,7 @@ jq -rn \
   --argjson blocked "$(bd blocked --json)" '
   ($ready | map({ key: .id, value: true }) | from_entries) as $is_ready
   | ($blocked | map({ key: .id, value: (.blocked_by // []) }) | from_entries) as $blockers
-  | def needs_albert: (.labels // []) | index("needs-albert") != null;
+  | def needs_user: (.labels // []) | index("needs-user") != null;
     def is_blocked: $blockers[.id] != null or .status == "blocked";
     def repos: [(.labels // [])[] | select(startswith("repo:")) | ltrimstr("repo:")];
     def line:
@@ -18,8 +18,8 @@ jq -rn \
     def section($title; items):
       "## \($title)\n\n" + ([items | sort_by(.priority, .created_at)[] | line] | if length > 0 then join("\n") else "None." end) + "\n";
   [$all[] | select(.status != "deferred" and .status != "pinned")] as $tasks
-  | [$tasks[] | select(needs_albert | not)] as $rest
-  | [ section("Needs Albert"; [$tasks[] | select(needs_albert)]),
+  | [$tasks[] | select(needs_user | not)] as $rest
+  | [ section("Needs the user"; [$tasks[] | select(needs_user)]),
       section("Blocked"; [$rest[] | select(is_blocked)]),
       section("In progress"; [$rest[] | select((is_blocked | not) and (.status == "in_progress" or .status == "hooked"))]),
       section("Ready"; [$rest[] | select((is_blocked | not) and $is_ready[.id])])
