@@ -13,6 +13,10 @@ domains='["github.com", "api.github.com", "*.githubusercontent.com", "registry.n
 
 hidden=$(jq -n --arg home "$HOME" --arg uid "$uid" '[
   "\($home)/.local/share/claude",
+  "\($home)/.claude/projects",
+  "\($home)/.claude/sessions",
+  "\($home)/.claude/history.jsonl",
+  "\($home)/.claude/.credentials.json",
   "/tmp/tmux-\($uid)",
   "/run/user/\($uid)",
   "/run/dbus"
@@ -22,7 +26,7 @@ base() {
   jq -n --argjson domains "$domains" --argjson hidden "$hidden" '{
     permissions: {
       blockWritesOutsideWorkingDirectories: true,
-      deny: [$hidden[] | "Read(/\(.)/**)", "Edit(/\(.)/**)"]
+      deny: [$hidden[] | "Read(/\(.)/**)", "Read(/\(.))", "Edit(/\(.)/**)"]
     },
     sandbox: {
       enabled: true,
@@ -37,9 +41,9 @@ base() {
 orchestrator() {
   local scope="$1" checkout="$2" others
   others=$(for dir in "$root"/*/; do
-    [ "$(basename "$dir")" = "$scope" ] || [ "$(basename "$dir")" = triggers ] || echo "${dir%/}"
+    [ "$(basename "$dir")" = "$scope" ] || echo "${dir%/}"
   done | jq -R . | jq -s .)
-  base | jq --arg scope "$root/$scope" --arg triggers "$root/triggers/$scope" \
+  base | jq --arg scope "$root/$scope" --arg triggers "$root/.triggers/$scope" \
     --arg root "$root" --arg checkout "$checkout" --argjson others "$others" '
     .permissions.additionalDirectories = [$scope, $triggers]
     | .permissions.deny += [
@@ -49,21 +53,22 @@ orchestrator() {
     | .sandbox.filesystem.allowWrite = ["/\($scope)", "/\($triggers)"]
     | .sandbox.filesystem.denyWrite = ["/\($checkout)"]
     | .sandbox.filesystem.denyRead += ["/\($root)"]
-    | .sandbox.filesystem.allowRead = ["/\($scope)", "/\($root)/triggers"]
+    | .sandbox.filesystem.allowRead = ["/\($scope)", "/\($root)/.triggers"]
     | .sandbox.network.allowAllUnixSockets = true'
 }
 
 child() {
   local worktree="$1" common
   common=$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir)
-  base | jq --arg common "$common" --arg home "$HOME" --arg root "$root" '
-    .permissions.deny += ["Read(/\($root)/**)"]
-    | .sandbox.filesystem.allowWrite = [
-        "/\($common)",
-        "/\($home)/.cache",
-        "/\($home)/.npm",
-        "/\($home)/.local/share/pnpm"
-      ]
+  base | jq --arg common "$common" --arg cache "$HOME/.cache/claude-children" --arg root "$root" '
+    .env = {
+      XDG_CACHE_HOME: $cache,
+      npm_config_cache: "\($cache)/npm",
+      npm_config_store_dir: "\($cache)/pnpm-store"
+    }
+    | .permissions.deny += ["Read(/\($root)/**)"]
+    | .sandbox.filesystem.allowWrite = ["/\($common)", "/\($cache)"]
+    | .sandbox.filesystem.denyWrite = ["/\($common)/config", "/\($common)/hooks"]
     | .sandbox.filesystem.denyRead += ["/\($root)"]'
 }
 

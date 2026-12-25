@@ -6,7 +6,7 @@ here="$(dirname "$0")"
 scope="$1" action="$2" id="$3"
 [[ "$scope" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] || { echo "bad scope name: $scope" >&2; exit 2; }
 [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad trigger id: $id" >&2; exit 2; }
-triggers="$HOME/.local/share/orchestrator/triggers"
+triggers="$HOME/.local/share/orchestrator/.triggers"
 
 case "$action" in
   mine|reported)
@@ -16,7 +16,9 @@ case "$action" in
   owner)
     for file in "$triggers"/*/"$id"; do
       [ -f "$file" ] || continue
-      echo "$(basename "$(dirname "$file")") $(<"$file")"
+      value=$(<"$file")
+      [[ "$value" =~ ^(mine|reported)$ ]] || continue
+      echo "$(basename "$(dirname "$file")") $value"
       exit 0
     done
     if value=$("$here/tasks" "$scope" kv get "trigger:$id" 2>/dev/null); then

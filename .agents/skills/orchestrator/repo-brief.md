@@ -9,7 +9,9 @@ Task `<task id>`: <title>
   Your sandbox lets you write only to it, the repo's git store, caches and
   temp files.
 - Each change goes on a fresh branch off the latest `origin/main`, as its own
-  draft PR: `git fetch origin main && git switch -c <branch> origin/main`.
+  draft PR: `git fetch origin main && git switch --no-track -c <branch> origin/main`.
+- Push with `git push origin <branch>`. The sandbox blocks writes to git
+  config, so `-u` and branch tracking fail.
 - Follow the repo's AGENTS.md or CLAUDE.md.
 - The repo may be public. Keep task details, people's names and private
   links out of code, commits and PR descriptions unless the change needs them.
