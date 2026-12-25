@@ -2,15 +2,32 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: child <scope> start <dir> <name> <prompt file> | resume <dir> <name> <id> | link|trust|stop <name>" >&2
+  echo "usage: child <scope> start <repo> <name> <prompt file> | resume <repo> <name> <id> | link|trust|stop <name> | list" >&2
   exit 2
 }
+
+if [ -n "${ORCHESTRATOR_BROKER:-}" ]; then
+  [ -S "$ORCHESTRATOR_BROKER" ] || { echo "no broker at $ORCHESTRATOR_BROKER: ask the user to resume the orchestrator" >&2; exit 1; }
+  args=("$@")
+  if [ "${2:-}" = start ] && [ $# -eq 5 ]; then
+    [ -r "$5" ] || { echo "no prompt file $5" >&2; exit 1; }
+    args[4]=$(<"$5")
+  fi
+  out=$(printf '%s\0' "${args[@]}" | socat -t 600 - "UNIX-CONNECT:$ORCHESTRATOR_BROKER") \
+    || { echo "the broker at $ORCHESTRATOR_BROKER did not answer" >&2; exit 1; }
+  status=$(tail -1 <<<"$out" | sed -n 's/^exit: //p')
+  [ -z "$(sed '$d' <<<"$out")" ] || sed '$d' <<<"$out"
+  exit "${status:-1}"
+fi
 
 [[ "${1:-}" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] || usage
 [ -d "$HOME/.local/share/orchestrator/$1/.beads" ] || { echo "no scope $1: see scope list, or scope new $1" >&2; exit 1; }
 scope="$1"
 tmux_session="orch-$scope"
 orchestrator=orchestrator
+broker=broker
+here=$(cd "$(dirname "$0")" && pwd)
+briefs="$HOME/.local/share/orchestrator/.briefs/$scope"
 shift
 
 title() {
@@ -113,7 +130,7 @@ if [ "$CHILD_MODE" = resume ]; then
 else
   set -- --session-id "$CHILD_ID" "$(cat "$CHILD_PROMPT")"
 fi
-"$HOME/.local/bin/claude" --remote-control "$CHILD_NAME" --permission-mode auto "$@"
+"$HOME/.local/bin/claude" --remote-control "$CHILD_NAME" --permission-mode auto --settings "$CHILD_SETTINGS" "$@"
 exec zsh
 EOS
 )
@@ -121,7 +138,7 @@ EOS
 running_children() {
   tmux list-sessions -F '#{session_name}' 2>/dev/null | grep '^orch-' | while read -r session; do
     tmux list-panes -s -t "=$session" -F '#{window_name} #{pane_current_command}'
-  done | awk -v skip="$orchestrator" '$1 != skip && $2 != "zsh" && $2 != "bash"' | wc -l
+  done | awk -v orchestrator="$orchestrator" -v broker="$broker" '$1 != orchestrator && $1 != broker && $2 != "zsh" && $2 != "bash"' | wc -l
 }
 
 admit() {
@@ -131,42 +148,127 @@ admit() {
     echo "wait: two children already running" >&2
     exit 1
   fi
-  "$(dirname "$0")/admit" >/dev/null
+  "$here/admit" >/dev/null
+}
+
+valid_name() {
+  [[ "$1" =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]] && [ "$1" != "$broker" ] || { echo "bad name: $1" >&2; exit 1; }
 }
 
 check() {
   [ -d "$1" ] || { echo "no directory $1" >&2; exit 1; }
-  [[ "$2" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad name: $2" >&2; exit 1; }
+  valid_name "$2"
+  [ "$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$(realpath "$1")/.git" ] \
+    || { echo "not a repo's main checkout: $1" >&2; exit 1; }
   if exists "$2"; then
     echo "window $2 already exists" >&2
     exit 1
   fi
 }
 
+worktree() {
+  local repo
+  repo=$(realpath "$1")
+  echo "$(dirname "$repo")/$(basename "$repo")-worktrees/$2"
+}
+
+serve_broker() {
+  local sock="$HOME/.local/share/orchestrator/$scope/child.sock"
+  exists "$broker" && return
+  rm -f "$sock"
+  tmux new-window -d -t "$tmux_session:" -n "$broker" \
+    socat -t 600 "UNIX-LISTEN:$sock,fork,umask=077" "EXEC:$1/.agents/skills/orchestrator/scripts/child $scope serve" 9>&-
+}
+
 launch() {
-  local mode="$1" dir="$2" name="$3" id="$4" prompt="${5:-}"
+  local mode="$1" dir="$2" name="$3" id="$4" prompt="${5:-}" settings env=()
   tmux has-session -t "=$tmux_session" 2>/dev/null || tmux new-session -d -s "$tmux_session" 9>&-
-  tmux new-window -d -t "$tmux_session:" -n "$name" -c "$dir" \
+  if [ "$name" = "$orchestrator" ]; then
+    mkdir -p "$HOME/.local/share/orchestrator/.triggers/$scope"
+    settings=$("$here/sandbox" orchestrator "$scope" "$dir" | jq -c .)
+    serve_broker "$dir"
+    env=(-e "ORCHESTRATOR_BROKER=$HOME/.local/share/orchestrator/$scope/child.sock")
+  else
+    mkdir -p "$HOME/.cache/claude-children"
+    settings=$("$here/sandbox" child "$dir" | jq -c .)
+  fi
+  tmux new-window -d -t "$tmux_session:" -n "$name" -c "$dir" "${env[@]}" \
     -e "CHILD_MODE=$mode" -e "CHILD_NAME=$(title "$name")" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
+    -e "CHILD_SETTINGS=$settings" \
     zsh -ic "$run_claude" 9>&-
   link "$name"
 }
 
 start() {
-  local id
+  local id dir="$1"
   check "$1" "$2"
   [ -r "$3" ] || { echo "no prompt file $3" >&2; exit 1; }
   admit "$2"
+  if [ "$2" != "$orchestrator" ]; then
+    dir=$(worktree "$1" "$2")
+    [ ! -e "$dir" ] || { echo "worktree $dir already exists: resume it, or pick another name" >&2; exit 1; }
+    git -C "$1" -c core.hooksPath=/dev/null fetch -q origin main
+    git -C "$1" -c core.hooksPath=/dev/null worktree add -q --no-track "$dir" -b "$2" origin/main
+  fi
   id=$(cat /proc/sys/kernel/random/uuid)
   echo "id: $id"
-  launch start "$1" "$2" "$id" "$(realpath "$3")"
+  launch start "$dir" "$2" "$id" "$(realpath "$3")"
 }
 
 resume() {
+  local dir="$1"
   check "$1" "$2"
   admit "$2"
   [[ "$3" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $3" >&2; exit 1; }
-  launch resume "$1" "$2" "$3"
+  if [ "$2" != "$orchestrator" ]; then
+    dir=$(worktree "$1" "$2")
+    [ -d "$dir" ] || { echo "no worktree $dir" >&2; exit 1; }
+  fi
+  launch resume "$dir" "$2" "$3"
+}
+
+list() {
+  tmux list-windows -t "=$tmux_session" -F '#{window_name}' 2>/dev/null | grep -vxF "$broker" || true
+}
+
+refuse() {
+  local name repo
+  [ "${1:-}" = "$scope" ] || { echo "this orchestrator owns only scope $scope"; return; }
+  case "${2:-}" in
+    start|resume) repo="${3:-}" name="${4:-}" ;;
+    link|trust|stop) name="${3:-}" ;;
+    list) return 1 ;;
+    *) echo "unknown command ${2:-}"; return ;;
+  esac
+  [[ "$name" =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]] && [ "$name" != "$broker" ] || { echo "bad name: $name"; return; }
+  if [ "$name" = "$orchestrator" ] && [ "$2" != link ] && [ "$2" != stop ]; then
+    echo "only the user's session starts the orchestrator"
+    return
+  fi
+  if [ -n "$repo" ]; then
+    [[ "$repo" =~ ^$HOME/code/[A-Za-z0-9_][A-Za-z0-9._-]*$ && "$repo" != *-worktrees ]] \
+      && [ "$(realpath -e "$repo" 2>/dev/null)" = "$repo" ] \
+      || { echo "repos live in $HOME/code/<repo>"; return; }
+  fi
+  return 1
+}
+
+serve() {
+  local args reason
+  mapfile -d '' args
+  set -- "${args[@]}"
+  if reason=$(refuse "$@"); then
+    printf '%s\nexit: 1\n' "$reason"
+    return
+  fi
+  if [ "$2" = start ]; then
+    [ $# -eq 5 ] || { printf 'usage: start <repo> <name> <prompt file>\nexit: 2\n'; return; }
+    mkdir -p "$briefs"
+    rm -f "$briefs/$4.md"
+    printf '%s\n' "$5" > "$briefs/$4.md"
+    set -- "$1" "$2" "$3" "$4" "$briefs/$4.md"
+  fi
+  "$here/child" "$@" 2>&1 && echo "exit: 0" || echo "exit: $?"
 }
 
 trust() {
@@ -214,8 +316,10 @@ stop() {
 case "${1:-}" in
   start) [ $# -eq 4 ] || usage; start "$2" "$3" "$4" ;;
   resume) [ $# -eq 4 ] || usage; resume "$2" "$3" "$4" ;;
-  link) [ $# -eq 2 ] || usage; exists "$2" || { echo "no window $2" >&2; exit 1; }; link "$2" ;;
-  trust) [ $# -eq 2 ] || usage; trust "$2" ;;
-  stop) [ $# -eq 2 ] || usage; stop "$2" ;;
+  link) [ $# -eq 2 ] || usage; valid_name "$2"; exists "$2" || { echo "no window $2" >&2; exit 1; }; link "$2" ;;
+  trust) [ $# -eq 2 ] || usage; valid_name "$2"; trust "$2" ;;
+  stop) [ $# -eq 2 ] || usage; valid_name "$2"; stop "$2" ;;
+  list) [ $# -eq 1 ] || usage; list ;;
+  serve) [ $# -eq 1 ] || usage; serve ;;
   *) usage ;;
 esac

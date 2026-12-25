@@ -4,18 +4,27 @@ set -euo pipefail
 [ $# -eq 3 ] || { echo "usage: trigger <scope> mine|reported|owner <trigger id>" >&2; exit 2; }
 here="$(dirname "$0")"
 scope="$1" action="$2" id="$3"
+[[ "$scope" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] || { echo "bad scope name: $scope" >&2; exit 2; }
+[[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad trigger id: $id" >&2; exit 2; }
+triggers="$HOME/.local/share/orchestrator/.triggers"
 
 case "$action" in
-  mine|reported) "$here/tasks" "$scope" kv set "trigger:$id" "$action" >/dev/null ;;
+  mine|reported)
+    mkdir -p "$triggers/$scope"
+    echo "$action" > "$triggers/$scope/$id"
+    ;;
   owner)
-    for dir in "$HOME"/.local/share/orchestrator/*/; do
-      [ -d "$dir/.beads" ] || continue
-      other=$(basename "$dir")
-      if value=$("$here/tasks" "$other" kv get "trigger:$id" 2>/dev/null); then
-        echo "$other $value"
-        exit 0
-      fi
+    for file in "$triggers"/*/"$id"; do
+      [ -f "$file" ] || continue
+      value=$(<"$file")
+      [[ "$value" =~ ^(mine|reported)$ ]] || continue
+      echo "$(basename "$(dirname "$file")") $value"
+      exit 0
     done
+    if value=$("$here/tasks" "$scope" kv get "trigger:$id" 2>/dev/null); then
+      echo "$scope $value"
+      exit 0
+    fi
     exit 1
     ;;
   *) echo "usage: trigger <scope> mine|reported|owner <trigger id>" >&2; exit 2 ;;
