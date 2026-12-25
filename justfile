@@ -22,6 +22,13 @@ switch-darwin profile:
     # sudo resets PATH, and nix lives outside of it.
     sudo "$(command -v nix)" run nix-darwin -- switch --flake ./nix/darwin#aliu-{{ profile }}
 
+# Install zram swap on the AlmaLinux VPS. Runs as root through sudo.
+vps-zram:
+    sudo dnf install -y zram-generator
+    sudo install -m 644 vps/zram-generator.conf /etc/systemd/zram-generator.conf
+    sudo systemctl daemon-reload
+    sudo systemctl restart systemd-zram-setup@zram0
+
 # Update every nix pin in the repo.
 update: update-flakes update-shells
 
