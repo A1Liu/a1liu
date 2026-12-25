@@ -6,11 +6,10 @@
     `home-manager/common.nix` updated, then `just switch` on every machine.
 - `.agents/` is the config for agents working in this repo, and the source of
   truth for it. Tool-specific paths symlink here:
-  - `AGENTS.md` links to `.agents/agents.md`. Claude Code, Codex and OpenCode
-    read it.
+  - `AGENTS.md` links to `.agents/agents.md`.
   - `.agents/skills/<name>/SKILL.md` follows the
-    [Agent Skills spec](https://agentskills.io/specification). Codex and
-    OpenCode read `.agents/skills/` directly. `.claude/skills` links to it.
+    [Agent Skills spec](https://agentskills.io/specification).
+    `.claude/skills` links to it.
   - `.agents/agents/<name>.md` holds Claude Code subagents. `.claude/agents`
     links to it.
   - `.agents/workflows/<name>.js` holds Claude Code
