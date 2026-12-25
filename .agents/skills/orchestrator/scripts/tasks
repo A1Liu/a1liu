@@ -2,7 +2,7 @@
 set -euo pipefail
 
 scope="${1:-}"
-[[ "$scope" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "usage: tasks <scope> <bd arguments>" >&2; exit 2; }
+[[ "$scope" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] || { echo "usage: tasks <scope> <bd arguments>" >&2; exit 2; }
 shift
 
 dir="$HOME/.local/share/orchestrator/$scope"

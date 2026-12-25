@@ -69,8 +69,9 @@ scope, and `scripts/child` enforces both.
    scheduled task, including a `send_later` reminder, run
    `scripts/trigger <scope> mine <id>`. For each listed id,
    `scripts/trigger <scope> owner <id>` names the scope that recorded it. An id
-   with no owner came from a child: add one `needs-user` task to review it,
-   then `scripts/trigger <scope> reported <id>`.
+   with no owner that is over 10 minutes old came from a child: add one
+   `needs-user` task to review it, then `scripts/trigger <scope> reported <id>`.
+   The wait leaves another orchestrator time to record its own.
 3. Refresh the task list (below).
 
 ## Sessions
