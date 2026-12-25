@@ -24,18 +24,82 @@ pane() {
   tmux capture-pane -p -J -t "$(target "$1")"
 }
 
+dialog() {
+  local screen
+  screen=$(pane "$1" | sed '/^[[:space:]]*$/d' | tail -8)
+  tail -1 <<<"$screen" | grep -q 'enter to confirm' && echo "$screen"
+  true
+}
+
+trust_prompt() {
+  dialog "$1" | sed -n '/Trust this folder?/,$p'
+}
+
+selected() {
+  trust_prompt "$1" | grep '❯' || true
+}
+
+command_of() {
+  tmux display-message -p -t "$(target "$1")" '#{pane_current_command}'
+}
+
+exited() {
+  [ "$(ps -o args= -p "$(tmux display-message -p -t "$(target "$1")" '#{pane_pid}')")" = zsh ]
+}
+
+session_file() {
+  local child
+  for child in $(ps -o pid= --ppid "$(tmux display-message -p -t "$(target "$1")" '#{pane_pid}')"); do
+    [ -f "$HOME/.claude/sessions/$child.json" ] && echo "$HOME/.claude/sessions/$child.json" && return
+  done
+  true
+}
+
+session_url() {
+  local file id bridge started transcript
+  file=$(session_file "$1")
+  [ -n "$file" ] || return 0
+  id=$(jq -r '.sessionId // empty' "$file")
+  bridge=$(jq -r '.bridgeSessionId // empty' "$file")
+  started=$(jq -r '.startedAt // 0' "$file")
+  if [[ "$bridge" =~ ^session_[A-Za-z0-9]+$ ]]; then
+    echo "https://claude.ai/code/$bridge"
+    return
+  fi
+  [[ "$id" =~ ^[0-9a-f-]+$ ]] || return 0
+  transcript=$(find "$HOME/.claude/projects" -maxdepth 2 -name "$id.jsonl" -print -quit)
+  [ -z "$transcript" ] || jq -r --argjson started "$started" '
+      select(.subtype == "bridge_status" and ((.timestamp // "") | sub("\\.[0-9]+Z$"; "Z") | try (fromdate * 1000) catch 0) >= $started)
+      | .url // empty' "$transcript" \
+    | grep -E '^https://claude\.ai/code/session_[A-Za-z0-9]+$' | tail -1 || true
+}
+
 link() {
-  local url=""
+  local url="" screen
   for _ in $(seq 30); do
-    url=$(pane "$1" | grep -o 'https://claude.ai/code/[^ ]*' | tail -1 || true)
-    [ -n "$url" ] && break
-    if pane "$1" | grep -qi 'trust this folder'; then
+    exists "$1" || { echo "no window $1" >&2; return 1; }
+    if exited "$1"; then
+      echo "claude exited in window $1" >&2
+      return 1
+    fi
+    url=$(session_url "$1")
+    if [ -n "$url" ]; then
+      echo "$url"
+      return
+    fi
+    screen=$(dialog "$1")
+    if grep -q 'Trust this folder?' <<<"$screen"; then
       echo "waiting on a folder trust prompt: ask the user, then run: child $scope trust $1" >&2
+      return 1
+    fi
+    if [ -n "$screen" ]; then
+      echo "waiting on a prompt in window $1: the user can answer it with tmux attach -t =$tmux_session:=$1" >&2
       return 1
     fi
     sleep 2
   done
-  echo "${url:-no link yet}"
+  echo "no link yet for $1: run child $scope link $1 later, or look for the session named $1 in claude.ai/code" >&2
+  return 1
 }
 
 run_claude=$(cat <<'EOS'
@@ -101,10 +165,28 @@ resume() {
 }
 
 trust() {
+  local before
   exists "$1" || { echo "no window $1" >&2; exit 1; }
-  tmux send-keys -t "$(target "$1")" Enter
-  sleep 2
-  link "$1"
+  for _ in $(seq 5); do
+    [ -n "$(trust_prompt "$1")" ] || { echo "no trust prompt in window $1" >&2; exit 1; }
+    if selected "$1" | grep -q 'Yes, I trust this folder'; then
+      tmux send-keys -t "$(target "$1")" Enter
+      for _ in $(seq 15); do
+        sleep 1
+        [ -n "$(trust_prompt "$1")" ] || { link "$1"; return; }
+      done
+      echo "trust prompt still showing in window $1" >&2
+      exit 1
+    fi
+    before=$(selected "$1")
+    tmux send-keys -t "$(target "$1")" Down
+    for _ in $(seq 5); do
+      sleep 1
+      [ "$(selected "$1")" = "$before" ] || break
+    done
+  done
+  echo "could not select Yes in the trust prompt in window $1" >&2
+  exit 1
 }
 
 stop() {
@@ -113,7 +195,7 @@ stop() {
   tmux send-keys -t "$(target "$1")" C-u
   tmux send-keys -t "$(target "$1")" /exit Enter
   for _ in $(seq 30); do
-    if [ "$(tmux display-message -p -t "$(target "$1")" '#{pane_current_command}')" = zsh ]; then
+    if [ "$(command_of "$1")" = zsh ]; then
       tmux kill-window -t "$(target "$1")"
       echo "stopped $1"
       return

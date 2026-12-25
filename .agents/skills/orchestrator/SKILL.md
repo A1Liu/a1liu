@@ -96,7 +96,10 @@ Start one for a task:
    Otherwise it prints the session id and the claude.ai link. If it reports a
    folder trust prompt, ask the user. Once they agree,
    `scripts/child <scope> trust <task id>` accepts it and prints the link.
-4. `task start <task id> <session id> <link>`.
+   It exits 1 and says why when Claude exited, another prompt waits, or no
+   link came within a minute.
+4. `task start <task id> <session id> <link>`. With no link yet, run
+   `scripts/child <scope> link <task id>` on the next wake, then this.
 
 Then:
 
