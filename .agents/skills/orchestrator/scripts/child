@@ -2,14 +2,22 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: child start <dir> <name> <prompt file> | resume <dir> <name> <id> | link <name> | stop <name>" >&2
+  echo "usage: child start <dir> <name> <prompt file> | resume <dir> <name> <id> | link|trust|stop <name>" >&2
   exit 2
 }
 
 tmux_session=children
 
+target() {
+  echo "=$tmux_session:=$1"
+}
+
+exists() {
+  tmux list-windows -t "=$tmux_session" -F '#{window_name}' 2>/dev/null | grep -qxF "$1"
+}
+
 pane() {
-  tmux capture-pane -p -J -t "$tmux_session:$1"
+  tmux capture-pane -p -J -t "$(target "$1")"
 }
 
 link() {
@@ -17,8 +25,8 @@ link() {
   for _ in $(seq 30); do
     url=$(pane "$1" | grep -o 'https://claude.ai/code/[^ ]*' | tail -1 || true)
     [ -n "$url" ] && break
-    if pane "$1" | grep -qi 'trust'; then
-      echo "waiting on a folder trust prompt: ask the user" >&2
+    if pane "$1" | grep -qi 'trust this folder'; then
+      echo "waiting on a folder trust prompt: ask the user, then run: child trust $1" >&2
       return 1
     fi
     sleep 2
@@ -40,6 +48,10 @@ EOS
 check() {
   [ -d "$1" ] || { echo "no directory $1" >&2; exit 1; }
   [[ "$2" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad name: $2" >&2; exit 1; }
+  if exists "$2"; then
+    echo "window $2 already exists" >&2
+    exit 1
+  fi
 }
 
 launch() {
@@ -66,21 +78,35 @@ resume() {
   launch resume "$1" "$2" "$3"
 }
 
+trust() {
+  exists "$1" || { echo "no window $1" >&2; exit 1; }
+  tmux send-keys -t "$(target "$1")" Enter
+  sleep 2
+  link "$1"
+}
+
 stop() {
-  tmux send-keys -t "$tmux_session:$1" C-u
-  tmux send-keys -t "$tmux_session:$1" /exit Enter
+  exists "$1" || { echo "no window $1" >&2; exit 1; }
+  tmux send-keys -t "$(target "$1")" Escape
+  tmux send-keys -t "$(target "$1")" C-u
+  tmux send-keys -t "$(target "$1")" /exit Enter
   for _ in $(seq 30); do
-    [ "$(tmux display-message -p -t "$tmux_session:$1" '#{pane_current_command}')" = zsh ] && break
+    if [ "$(tmux display-message -p -t "$(target "$1")" '#{pane_current_command}')" = zsh ]; then
+      tmux kill-window -t "$(target "$1")"
+      echo "stopped $1"
+      return
+    fi
     sleep 2
   done
-  tmux kill-window -t "$tmux_session:$1"
-  echo "stopped $1"
+  echo "$1 is still running; window left open" >&2
+  exit 1
 }
 
 case "${1:-}" in
   start) [ $# -eq 4 ] || usage; start "$2" "$3" "$4" ;;
   resume) [ $# -eq 4 ] || usage; resume "$2" "$3" "$4" ;;
-  link) [ $# -eq 2 ] || usage; link "$2" ;;
+  link) [ $# -eq 2 ] || usage; exists "$2" || { echo "no window $2" >&2; exit 1; }; link "$2" ;;
+  trust) [ $# -eq 2 ] || usage; trust "$2" ;;
   stop) [ $# -eq 2 ] || usage; stop "$2" ;;
   *) usage ;;
 esac

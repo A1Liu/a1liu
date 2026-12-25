@@ -25,8 +25,9 @@ state and references to their output.
   that needs your context.
 - Message sessions on this machine with `SendMessage`, addressed by the name
   `ListAgents` shows; sessions rename themselves, so check it first. Pass
-  `notify_when_idle: true` to hear when a child finishes. Use `send_message`
-  only for sessions elsewhere.
+  `notify_when_idle: true` to hear when a child finishes. Run in `auto`
+  permission mode like the children, or their messages wait for approval. Use
+  `send_message` only for sessions elsewhere.
 
 ## Task conventions
 
@@ -69,12 +70,14 @@ Start one for a task:
    repo.
 4. `scripts/child start ~/code/<repo> <task id> <prompt file>`. It prints the
    session id and the claude.ai link. If it reports a folder trust prompt, ask
-   the user before accepting it.
+   the user. Once they agree, `scripts/child trust <task id>` accepts it and
+   prints the link.
 5. Record the session id and link on the task with `--append-notes`.
 
 Then:
 
-- Resume: `scripts/child resume ~/code/<repo> <task id> <session id>`.
+- Resume: `scripts/child resume ~/code/<repo> <task id> <session id>`. It
+  refuses while the task's window still exists.
 - Link again: `scripts/child link <task id>`.
 - Close: `scripts/child stop <task id>`, only once the user says the task is
   finished. A child that opened its PR waits for review, not for closing.
