@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+user_label=needs-user
+todo_label=todo
+review_label=review
+
+usage() {
+  cat >&2 <<'EOF'
+usage: task <scope> <command>
+  todo <repo> <title>                  add a task that waits for the user's go
+  user <title> [<task id>]             add a task for the user, blocking <task id>
+  go <id>                              the user gave the go
+  hold <id>                            wait for the user's go again
+  after <id> <blocker id>              wait until the blocker closes
+  next                                 tasks that may start now: id and repo
+  start <id> <session id> <link>       a child session works on it
+  session <id>                         the child's session id and link
+  stuck <id> <reason>                  the child cannot go on
+  review <id> <PR URL>                 work awaits the user's review
+  rework <id>                          the user sent it back to the child
+  done <id> [reason]                   close it
+  list                                 the task list, as markdown
+EOF
+  exit 2
+}
+
+[ $# -ge 2 ] || usage
+scope=$1 command=$2 repos={}
+shift 2
+tasks() {
+  "$(dirname "$0")/tasks" "$scope" "$@"
+}
+need() {
+  [ "$1" -ge "$2" ] && [ "$1" -le "${3:-$2}" ] || usage
+}
+metadata() {
+  jq -nc '$ARGS.named' "$@"
+}
+
+https_url() {
+  sed -E \
+    -e 's#[?\#].*$##' \
+    -e 's#^ssh://([^@/]*@)?([^/:]+)(:[0-9]+)?/#https://\2/#' \
+    -e 's#^[^@/:]+@([^:/]+):#https://\1/#' \
+    -e 's#^https?://[^/]*@#https://#' \
+    -e 's#\.git$##' <<<"$1" \
+    | grep -E '^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._-]+)+$' || true
+}
+
+repo_urls() {
+  local repo url
+  tasks list --json --limit 0 \
+    | jq -r '[.[].labels // [] | .[] | select(startswith("repo:")) | ltrimstr("repo:")] | unique[]' \
+    | while IFS= read -r repo; do
+        url=$(https_url "$(git -C "$HOME/code/$repo" remote get-url origin 2>/dev/null || true)")
+        [ -z "$url" ] || jq -n --arg repo "$repo" --arg url "$url" '{ ($repo): $url }'
+      done | jq -s 'add // {}'
+}
+
+query() {
+  jq -nr -L "$(dirname "$0")" \
+    --arg user "$user_label" --arg todo "$todo_label" --arg review "$review_label" \
+    --argjson all "$(tasks list --json --limit 0)" \
+    --argjson blocked "$(tasks blocked --json)" \
+    --argjson repos "$repos" \
+    "include \"task\"; $1"
+}
+
+case "$command" in
+  todo)
+    need $# 2
+    [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || { echo "bad repo name: $1" >&2; exit 2; }
+    tasks q -l "$todo_label,repo:$1" -- "$2"
+    ;;
+  user)
+    need $# 1 2
+    [ $# -lt 2 ] || tasks show "$2" >/dev/null
+    id=$(tasks q -l "$user_label" -- "$1")
+    [ $# -lt 2 ] || tasks dep add "$2" "$id" >/dev/null
+    echo "$id"
+    ;;
+  go)
+    need $# 1
+    tasks update "$1" --remove-label "$todo_label" >/dev/null
+    ;;
+  hold)
+    need $# 1
+    tasks update "$1" --add-label "$todo_label" >/dev/null
+    ;;
+  after)
+    need $# 2
+    tasks dep add "$1" "$2" >/dev/null
+    ;;
+  next)
+    need $# 0
+    query next | while IFS=$'\t' read -r id repo; do
+      [ ! -d "$HOME/code/$repo" ] || printf '%s\t%s\n' "$id" "$repo"
+    done
+    ;;
+  start)
+    need $# 3
+    tasks update "$1" --unset-metadata stuck >/dev/null
+    tasks update "$1" -s in_progress --remove-label "$todo_label" \
+      --metadata "$(metadata --arg session_id "$2" --arg session_url "$3")" \
+      --append-notes "session: $2 $3" >/dev/null
+    ;;
+  session)
+    need $# 1
+    tasks show "$1" --json | jq -r '.[0].metadata // {} | [.session_id, .session_url] | map(. // "") | @tsv'
+    ;;
+  stuck)
+    need $# 2
+    tasks update "$1" -s blocked --metadata "$(metadata --arg stuck "$2")" --append-notes "stuck: $2" >/dev/null
+    ;;
+  review)
+    need $# 2
+    tasks update "$1" -s in_progress --add-label "$review_label" --unset-metadata stuck \
+      --external-ref "$2" --append-notes "pr: $2" >/dev/null
+    ;;
+  rework)
+    need $# 1
+    tasks update "$1" --remove-label "$review_label" >/dev/null
+    ;;
+  done)
+    need $# 1 2
+    tasks close "$1" --force ${2:+-r "$2"} >/dev/null
+    ;;
+  list)
+    need $# 0
+    repos=$(repo_urls)
+    query list
+    ;;
+  *) usage ;;
+esac

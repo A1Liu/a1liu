@@ -48,29 +48,34 @@ scope, and `scripts/child` enforces both.
 
 ## Task conventions
 
-`tasks` below is `scripts/tasks <scope>`.
+`task` below is `scripts/task <scope>`; run it with no command for its usage.
+Change task state only through it. Use `scripts/tasks` for reads and `kv`.
 
-| What | How |
+| When | Run |
 | --- | --- |
-| New task | `tasks q "<title>" -l repo:<repo>` |
-| Order | `tasks dep add <task> <blocked-by>` |
-| The user must act | `-l needs-user`, one task per action, with the dependency it unblocks |
-| Session started | `tasks update <task> -s in_progress --append-notes "session: <session id>"` |
-| PR opened | `tasks update <task> --external-ref <PR URL> --append-notes "pr: <PR URL>"`. The ref holds the newest PR; the notes keep every one |
-| Done | `tasks close <task> -r "<one line>"`, only when the user says the task is finished. An open PR is not done |
+| The user asks for repo work | `todo <repo> "<title>"`. It waits for the user's go |
+| The user gives the go | `go <task>` |
+| The user takes the go back | `hold <task>` |
+| The user must act or decide | `user "<title>" [<task it unblocks>]`, one task per action |
+| One task must wait for another | `after <task> <blocker>` |
+| A child starts or resumes | `start <task> <session id> <link>` |
+| A child cannot go on | `stuck <task> "<reason>"` |
+| A child opens or updates its PR | `review <task> <PR URL>` |
+| The user sends it back | `rework <task>`, then message the child |
+| The user says the task is finished | `done <task> ["<one line>"]`. An open PR is not done |
 
 ## Each time you wake
 
-1. `tasks ready`, `tasks blocked`, `ListAgents` and
-   `tmux list-windows -t =orch-<scope>`. When an in-progress task's window or
+1. `task list`, `ListAgents` and
+   `tmux list-windows -t =orch-<scope>`. When a started task's window or
    session is gone, resume it with `scripts/child <scope> resume`. If that
-   fails, set the task to blocked with a note saying why.
+   fails, run `task stuck` with the reason.
 2. `list_triggers` with `include_completed: true`. When you create a
    scheduled task, including a `send_later` reminder, run
    `scripts/trigger <scope> mine <id>`. For each listed id,
    `scripts/trigger <scope> owner <id>` names the scope that recorded it. An id
    with no owner that is over 10 minutes old came from a child: add one
-   `needs-user` task to review it, then `scripts/trigger <scope> reported <id>`.
+   `user` task to review it, then `scripts/trigger <scope> reported <id>`.
    The wait leaves another orchestrator time to record its own.
 3. Refresh the task list (below).
 
@@ -81,21 +86,22 @@ Remote Control session the user can open. Run at most two at once.
 
 Start one for a task:
 
-1. Pick from `tasks ready --exclude-label needs-user`. Skip a task whose repo
-   already has one in progress: `tasks list -s in_progress -l repo:<repo>`.
+1. Pick from `task next`. It lists tasks with the user's go,
+   at most one per repo, and none for a repo that already has one running.
 2. Fill in [repo-brief.md](repo-brief.md), with your own `ListAgents` name,
    and write it to `~/.local/share/orchestrator/<scope>/prompts/<task id>.md`.
 3. `scripts/child <scope> start ~/code/<repo> <task id> <prompt file>`. It
    refuses with `wait` when two children already run in any scope, or when
-   `scripts/admit` finds too little memory; leave the task ready and try later.
+   `scripts/admit` finds too little memory; leave the task queued and try later.
    Otherwise it prints the session id and the claude.ai link. If it reports a
    folder trust prompt, ask the user. Once they agree,
    `scripts/child <scope> trust <task id>` accepts it and prints the link.
-4. Record the session id and link on the task with `--append-notes`.
+4. `task start <task id> <session id> <link>`.
 
 Then:
 
-- Resume: `scripts/child <scope> resume ~/code/<repo> <task id> <session id>`.
+- Resume: `scripts/child <scope> resume ~/code/<repo> <task id> <session id>`,
+  with the session id from `task session <task id>`.
   It refuses while the task's window still exists.
 - Link again: `scripts/child <scope> link <task id>`.
 - Close: `scripts/child <scope> stop <task id>`, only once the user says the
@@ -116,10 +122,10 @@ spawn, check that the task needs nothing past them:
 
 ## The user's task list
 
-Keep it in a Claude Doc, one per scope. `tasks kv get task-list-doc` holds
-its link. If that is unset, create the doc with the scope in its title,
-then `tasks kv set task-list-doc <link>`. Replace its body with the output of
-`scripts/task-list <scope>`: Needs the user, Blocked, In progress, Ready.
+Keep it in a Claude Doc, one per scope. `scripts/tasks <scope> kv get
+task-list-doc` holds its link. If that is unset, create the doc with the scope
+in its title, then `scripts/tasks <scope> kv set task-list-doc <link>`. Replace
+its body with the output of `task list`.
 
 ## Workflows
 
