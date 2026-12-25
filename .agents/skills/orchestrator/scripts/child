@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  echo "usage: child start <dir> <name> <prompt file> | resume <dir> <name> <id> | link|trust|stop <name>" >&2
+  exit 2
+}
+
+tmux_session=children
+
+target() {
+  echo "=$tmux_session:=$1"
+}
+
+exists() {
+  tmux list-windows -t "=$tmux_session" -F '#{window_name}' 2>/dev/null | grep -qxF "$1"
+}
+
+pane() {
+  tmux capture-pane -p -J -t "$(target "$1")"
+}
+
+link() {
+  local url=""
+  for _ in $(seq 30); do
+    url=$(pane "$1" | grep -o 'https://claude.ai/code/[^ ]*' | tail -1 || true)
+    [ -n "$url" ] && break
+    if pane "$1" | grep -qi 'trust this folder'; then
+      echo "waiting on a folder trust prompt: ask the user, then run: child trust $1" >&2
+      return 1
+    fi
+    sleep 2
+  done
+  echo "${url:-no link yet}"
+}
+
+run_claude=$(cat <<'EOS'
+if [ "$CHILD_MODE" = resume ]; then
+  set -- --resume "$CHILD_ID"
+else
+  set -- --session-id "$CHILD_ID" "$(cat "$CHILD_PROMPT")"
+fi
+"$HOME/.local/bin/claude" --remote-control "$CHILD_NAME" --permission-mode auto "$@"
+exec zsh
+EOS
+)
+
+check() {
+  [ -d "$1" ] || { echo "no directory $1" >&2; exit 1; }
+  [[ "$2" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad name: $2" >&2; exit 1; }
+  if exists "$2"; then
+    echo "window $2 already exists" >&2
+    exit 1
+  fi
+}
+
+launch() {
+  local mode="$1" dir="$2" name="$3" id="$4" prompt="${5:-}"
+  tmux has-session -t "=$tmux_session" 2>/dev/null || tmux new-session -d -s "$tmux_session"
+  tmux new-window -d -t "$tmux_session:" -n "$name" -c "$dir" \
+    -e "CHILD_MODE=$mode" -e "CHILD_NAME=$name" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
+    zsh -ic "$run_claude"
+  link "$name"
+}
+
+start() {
+  local id
+  check "$1" "$2"
+  [ -r "$3" ] || { echo "no prompt file $3" >&2; exit 1; }
+  id=$(cat /proc/sys/kernel/random/uuid)
+  echo "id: $id"
+  launch start "$1" "$2" "$id" "$(realpath "$3")"
+}
+
+resume() {
+  check "$1" "$2"
+  [[ "$3" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $3" >&2; exit 1; }
+  launch resume "$1" "$2" "$3"
+}
+
+trust() {
+  exists "$1" || { echo "no window $1" >&2; exit 1; }
+  tmux send-keys -t "$(target "$1")" Enter
+  sleep 2
+  link "$1"
+}
+
+stop() {
+  exists "$1" || { echo "no window $1" >&2; exit 1; }
+  tmux send-keys -t "$(target "$1")" Escape
+  tmux send-keys -t "$(target "$1")" C-u
+  tmux send-keys -t "$(target "$1")" /exit Enter
+  for _ in $(seq 30); do
+    if [ "$(tmux display-message -p -t "$(target "$1")" '#{pane_current_command}')" = zsh ]; then
+      tmux kill-window -t "$(target "$1")"
+      echo "stopped $1"
+      return
+    fi
+    sleep 2
+  done
+  echo "$1 is still running; window left open" >&2
+  exit 1
+}
+
+case "${1:-}" in
+  start) [ $# -eq 4 ] || usage; start "$2" "$3" "$4" ;;
+  resume) [ $# -eq 4 ] || usage; resume "$2" "$3" "$4" ;;
+  link) [ $# -eq 2 ] || usage; exists "$2" || { echo "no window $2" >&2; exit 1; }; link "$2" ;;
+  trust) [ $# -eq 2 ] || usage; trust "$2" ;;
+  stop) [ $# -eq 2 ] || usage; stop "$2" ;;
+  *) usage ;;
+esac
