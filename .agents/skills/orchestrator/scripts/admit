@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+need_mb="${1:-900}"
+
+meminfo_mb() {
+  awk -v key="$1:" '$1 == key { print int($2 / 1024) }' /proc/meminfo
+}
+
+free_mb=$(( $(meminfo_mb MemAvailable) + $(meminfo_mb SwapFree) / 2 ))
+
+slice="/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/claude.slice"
+if [ -r "$slice/memory.current" ]; then
+  cache=$(awk '$1 == "inactive_file" { print $2 }' "$slice/memory.stat")
+  used_mb=$(( ($(cat "$slice/memory.current") - cache) / 1048576 ))
+  for limit_file in memory.high memory.max; do
+    limit=$(cat "$slice/$limit_file")
+    [ "$limit" = max ] && continue
+    room_mb=$(( limit / 1048576 - used_mb ))
+    (( room_mb < free_mb )) && free_mb=$room_mb
+  done
+fi
+
+if (( free_mb >= need_mb )); then
+  echo "admit: ${free_mb} MB free, ${need_mb} MB needed"
+else
+  echo "wait: ${free_mb} MB free, ${need_mb} MB needed" >&2
+  exit 1
+fi
