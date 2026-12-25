@@ -98,8 +98,9 @@ Start one for a task:
    `scripts/child <scope> trust <task id>` accepts it and prints the link.
    It exits 1 and says why when Claude exited, another prompt waits, or no
    link came within a minute.
-4. `task start <task id> <session id> <link>`. With no link yet, run
-   `scripts/child <scope> link <task id>` on the next wake, then this.
+4. `task start <task id> <session id> <link>`. With no link yet, pass `none`,
+   then run `task start` again once `scripts/child <scope> link <task id>`
+   prints one.
 
 Then:
 
