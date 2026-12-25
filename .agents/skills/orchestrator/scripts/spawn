@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  echo "usage: spawn <scope> [<repo>]" >&2
+  exit 2
+}
+
+[ $# -ge 1 ] && [ $# -le 2 ] || usage
+here=$(cd "$(dirname "$0")" && pwd)
+common=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)
+checkout=$(dirname "$common")
+scope=$1 repo=${2:-}
+
+if [ -n "$repo" ]; then
+  [[ "$repo" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || { echo "bad repo name: $repo" >&2; exit 2; }
+  rule="Take only tasks for \`$repo\`, labelled \`repo:$repo\`."
+else
+  rule="Take tasks for any repo."
+fi
+
+[ -d "$HOME/.local/share/orchestrator/$scope/.beads" ] || "$here/scope" new "$scope" >&2
+if tmux list-windows -t "=orch-$scope" -F '#{window_name}' 2>/dev/null | grep -xF orchestrator >/dev/null; then
+  echo "window orchestrator already exists: see child $scope link orchestrator" >&2
+  exit 1
+fi
+
+brief=$(<"$here/../orchestrator-brief.md")
+brief=${brief//"<scope>"/"$scope"}
+brief=${brief//"<checkout>"/"$checkout"}
+brief=${brief//"<repo rule>"/"$rule"}
+prompt="$HOME/.local/share/orchestrator/$scope/prompts/orchestrator.md"
+printf '%s\n' "$brief" > "$prompt"
+
+status=0
+out=$("$here/child" "$scope" start "$checkout" orchestrator "$prompt") || status=$?
+[ -z "$out" ] || echo "$out"
+id=$(sed -n 's/^id: //p' <<<"$out")
+[ -z "$id" ] || "$here/tasks" "$scope" kv set orchestrator-session "$id" >/dev/null
+exit "$status"
