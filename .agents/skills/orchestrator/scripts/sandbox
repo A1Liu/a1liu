@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  echo "usage: sandbox orchestrator <scope> <checkout> | child <worktree>" >&2
+  exit 2
+}
+
+root="$HOME/.local/share/orchestrator"
+uid=$(id -u)
+
+domains='["github.com", "api.github.com", "*.githubusercontent.com", "registry.npmjs.org", "cache.nixos.org"]'
+
+hidden=$(jq -n --arg home "$HOME" --arg uid "$uid" '[
+  "\($home)/.local/share/claude",
+  "/tmp/tmux-\($uid)",
+  "/run/user/\($uid)",
+  "/run/dbus"
+]')
+
+base() {
+  jq -n --argjson domains "$domains" --argjson hidden "$hidden" '{
+    permissions: {
+      blockWritesOutsideWorkingDirectories: true,
+      deny: [$hidden[] | "Read(/\(.)/**)", "Edit(/\(.)/**)"]
+    },
+    sandbox: {
+      enabled: true,
+      failIfUnavailable: true,
+      allowUnsandboxedCommands: false,
+      filesystem: {denyRead: [$hidden[] | "/\(.)"]},
+      network: {allowedDomains: $domains}
+    }
+  }'
+}
+
+orchestrator() {
+  local scope="$1" checkout="$2" others
+  others=$(for dir in "$root"/*/; do
+    [ "$(basename "$dir")" = "$scope" ] || [ "$(basename "$dir")" = triggers ] || echo "${dir%/}"
+  done | jq -R . | jq -s .)
+  base | jq --arg scope "$root/$scope" --arg triggers "$root/triggers/$scope" \
+    --arg root "$root" --arg checkout "$checkout" --argjson others "$others" '
+    .permissions.additionalDirectories = [$scope, $triggers]
+    | .permissions.deny += [
+        "Edit(/\($checkout)/**)",
+        ($others[] | "Read(/\(.)/**)", "Edit(/\(.)/**)")
+      ]
+    | .sandbox.filesystem.allowWrite = ["/\($scope)", "/\($triggers)"]
+    | .sandbox.filesystem.denyWrite = ["/\($checkout)"]
+    | .sandbox.filesystem.denyRead += ["/\($root)"]
+    | .sandbox.filesystem.allowRead = ["/\($scope)", "/\($root)/triggers"]
+    | .sandbox.network.allowAllUnixSockets = true'
+}
+
+child() {
+  local worktree="$1" common
+  common=$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir)
+  base | jq --arg common "$common" --arg home "$HOME" --arg root "$root" '
+    .permissions.deny += ["Read(/\($root)/**)"]
+    | .sandbox.filesystem.allowWrite = [
+        "/\($common)",
+        "/\($home)/.cache",
+        "/\($home)/.npm",
+        "/\($home)/.local/share/pnpm"
+      ]
+    | .sandbox.filesystem.denyRead += ["/\($root)"]'
+}
+
+case "${1:-}" in
+  orchestrator) [ $# -eq 3 ] || usage; orchestrator "$2" "$3" ;;
+  child) [ $# -eq 2 ] || usage; child "$2" ;;
+  *) usage ;;
+esac

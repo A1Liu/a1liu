@@ -19,6 +19,7 @@ case "${1:-}" in
   new)
     [ $# -eq 2 ] || usage
     [[ "$2" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] || { echo "bad scope name: $2 (a lowercase letter, then a-z, 0-9 and single hyphens)" >&2; exit 1; }
+    [ "$2" != triggers ] || { echo "triggers is reserved" >&2; exit 1; }
     dir="$root/$2"
     [ -d "$dir/.beads" ] && { echo "scope $2 already exists" >&2; exit 1; }
     mkdir -p "$dir/prompts"

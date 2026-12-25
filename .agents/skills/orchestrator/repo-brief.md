@@ -5,19 +5,16 @@ Task `<task id>`: <title>
 
 <what done looks like, links, constraints>
 
-- You start in the repo's main checkout. Never edit it. Make your own
-  worktree first, then work only there:
-  `git fetch origin main && git worktree add ~/code/<repo>-worktrees/<branch> -b <branch> origin/main`.
+- You start in your own worktree, on branch `<task id>` off `origin/main`.
+  Your sandbox lets you write only to it, the repo's git store, caches and
+  temp files.
 - Each change goes on a fresh branch off the latest `origin/main`, as its own
-  draft PR.
+  draft PR: `git fetch origin main && git switch -c <branch> origin/main`.
 - Follow the repo's AGENTS.md or CLAUDE.md.
 - The repo may be public. Keep task details, people's names and private
   links out of code, commits and PR descriptions unless the change needs them.
-- Write only inside your worktree. Don't edit `~/.claude`, any Claude
-  settings file, or `~/.local/share/orchestrator`.
 - Don't start sessions. Use subagents for side tasks.
-- Don't change the machine: no `sudo`, `systemctl`, `home-manager switch` or
-  `just switch`. Send root steps to the orchestrator.
+- Send root steps and machine changes to the orchestrator.
 - Report to the orchestrator with `SendMessage` to `<orchestrator name>`
   (load it with ToolSearch if needed), not `send_message`. Send the PR link as
   it opens, any blocker at once, and anything the user must do (root steps,

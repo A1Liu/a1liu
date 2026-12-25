@@ -2,15 +2,26 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: child <scope> start <dir> <name> <prompt file> | resume <dir> <name> <id> | link|trust|stop <name>" >&2
+  echo "usage: child <scope> start <repo> <name> <prompt file> | resume <repo> <name> <id> | link|trust|stop <name> | list" >&2
   exit 2
 }
+
+if [ -n "${ORCHESTRATOR_BROKER:-}" ]; then
+  [ -S "$ORCHESTRATOR_BROKER" ] || { echo "no broker at $ORCHESTRATOR_BROKER: ask the user to resume the orchestrator" >&2; exit 1; }
+  out=$(printf '%s\0' "$@" | socat -t 600 - "UNIX-CONNECT:$ORCHESTRATOR_BROKER") \
+    || { echo "the broker at $ORCHESTRATOR_BROKER did not answer" >&2; exit 1; }
+  status=$(tail -1 <<<"$out" | sed -n 's/^exit: //p')
+  [ -z "$(sed '$d' <<<"$out")" ] || sed '$d' <<<"$out"
+  exit "${status:-1}"
+fi
 
 [[ "${1:-}" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] || usage
 [ -d "$HOME/.local/share/orchestrator/$1/.beads" ] || { echo "no scope $1: see scope list, or scope new $1" >&2; exit 1; }
 scope="$1"
 tmux_session="orch-$scope"
 orchestrator=orchestrator
+broker=broker
+here=$(cd "$(dirname "$0")" && pwd)
 shift
 
 title() {
@@ -113,7 +124,7 @@ if [ "$CHILD_MODE" = resume ]; then
 else
   set -- --session-id "$CHILD_ID" "$(cat "$CHILD_PROMPT")"
 fi
-"$HOME/.local/bin/claude" --remote-control "$CHILD_NAME" --permission-mode auto "$@"
+"$HOME/.local/bin/claude" --remote-control "$CHILD_NAME" --permission-mode auto --settings "$CHILD_SETTINGS" "$@"
 exec zsh
 EOS
 )
@@ -121,7 +132,7 @@ EOS
 running_children() {
   tmux list-sessions -F '#{session_name}' 2>/dev/null | grep '^orch-' | while read -r session; do
     tmux list-panes -s -t "=$session" -F '#{window_name} #{pane_current_command}'
-  done | awk -v skip="$orchestrator" '$1 != skip && $2 != "zsh" && $2 != "bash"' | wc -l
+  done | awk -v orchestrator="$orchestrator" -v broker="$broker" '$1 != orchestrator && $1 != broker && $2 != "zsh" && $2 != "bash"' | wc -l
 }
 
 admit() {
@@ -131,42 +142,102 @@ admit() {
     echo "wait: two children already running" >&2
     exit 1
   fi
-  "$(dirname "$0")/admit" >/dev/null
+  "$here/admit" >/dev/null
 }
 
 check() {
   [ -d "$1" ] || { echo "no directory $1" >&2; exit 1; }
-  [[ "$2" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad name: $2" >&2; exit 1; }
+  [[ "$2" =~ ^[A-Za-z0-9_-]+$ ]] && [ "$2" != "$broker" ] || { echo "bad name: $2" >&2; exit 1; }
+  [ "$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$(realpath "$1")/.git" ] \
+    || { echo "not a repo's main checkout: $1" >&2; exit 1; }
   if exists "$2"; then
     echo "window $2 already exists" >&2
     exit 1
   fi
 }
 
+worktree() {
+  local repo
+  repo=$(realpath "$1")
+  echo "$(dirname "$repo")/$(basename "$repo")-worktrees/$2"
+}
+
+serve_broker() {
+  local sock="$HOME/.local/share/orchestrator/$scope/child.sock"
+  exists "$broker" && return
+  rm -f "$sock"
+  tmux new-window -d -t "$tmux_session:" -n "$broker" \
+    socat -t 600 "UNIX-LISTEN:$sock,fork,umask=077" "EXEC:$here/child $scope serve" 9>&-
+}
+
 launch() {
-  local mode="$1" dir="$2" name="$3" id="$4" prompt="${5:-}"
+  local mode="$1" dir="$2" name="$3" id="$4" prompt="${5:-}" settings env=()
   tmux has-session -t "=$tmux_session" 2>/dev/null || tmux new-session -d -s "$tmux_session" 9>&-
-  tmux new-window -d -t "$tmux_session:" -n "$name" -c "$dir" \
+  if [ "$name" = "$orchestrator" ]; then
+    mkdir -p "$HOME/.local/share/orchestrator/triggers/$scope"
+    settings=$("$here/sandbox" orchestrator "$scope" "$dir" | jq -c .)
+    serve_broker
+    env=(-e "ORCHESTRATOR_BROKER=$HOME/.local/share/orchestrator/$scope/child.sock")
+  else
+    settings=$("$here/sandbox" child "$dir" | jq -c .)
+  fi
+  tmux new-window -d -t "$tmux_session:" -n "$name" -c "$dir" "${env[@]}" \
     -e "CHILD_MODE=$mode" -e "CHILD_NAME=$(title "$name")" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
+    -e "CHILD_SETTINGS=$settings" \
     zsh -ic "$run_claude" 9>&-
   link "$name"
 }
 
 start() {
-  local id
+  local id dir="$1"
   check "$1" "$2"
   [ -r "$3" ] || { echo "no prompt file $3" >&2; exit 1; }
   admit "$2"
+  if [ "$2" != "$orchestrator" ]; then
+    dir=$(worktree "$1" "$2")
+    if [ ! -d "$dir" ]; then
+      git -C "$1" fetch -q origin main
+      git -C "$1" worktree add -q "$dir" -b "$2" origin/main
+    fi
+  fi
   id=$(cat /proc/sys/kernel/random/uuid)
   echo "id: $id"
-  launch start "$1" "$2" "$id" "$(realpath "$3")"
+  launch start "$dir" "$2" "$id" "$(realpath "$3")"
 }
 
 resume() {
+  local dir="$1"
   check "$1" "$2"
   admit "$2"
   [[ "$3" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $3" >&2; exit 1; }
-  launch resume "$1" "$2" "$3"
+  if [ "$2" != "$orchestrator" ]; then
+    dir=$(worktree "$1" "$2")
+    [ -d "$dir" ] || { echo "no worktree $dir" >&2; exit 1; }
+  fi
+  launch resume "$dir" "$2" "$3"
+}
+
+list() {
+  tmux list-windows -t "=$tmux_session" -F '#{window_name}' 2>/dev/null | grep -vxF "$broker" || true
+}
+
+serve() {
+  local args prompts="$HOME/.local/share/orchestrator/$scope/prompts/"
+  mapfile -d '' args
+  set -- "${args[@]}"
+  if [ "${1:-}" != "$scope" ]; then
+    echo "this orchestrator owns only scope $scope"
+  elif printf '%s\n' "$@" | grep -qxF "$broker"; then
+    echo "the broker window is not a child"
+  elif [[ "${2:-}" =~ ^(start|resume)$ && "${4:-}" = "$orchestrator" ]] || [[ "${2:-}" = trust && "${3:-}" = "$orchestrator" ]]; then
+    echo "only the user's session starts the orchestrator"
+  elif [ "${2:-}" = start ] && [[ "$(realpath -m "${5:-}")" != "$prompts"* ]]; then
+    echo "prompt files live in $prompts"
+  else
+    "$here/child" "$@" 2>&1 && echo "exit: 0" || echo "exit: $?"
+    return
+  fi
+  echo "exit: 1"
 }
 
 trust() {
@@ -217,5 +288,7 @@ case "${1:-}" in
   link) [ $# -eq 2 ] || usage; exists "$2" || { echo "no window $2" >&2; exit 1; }; link "$2" ;;
   trust) [ $# -eq 2 ] || usage; trust "$2" ;;
   stop) [ $# -eq 2 ] || usage; stop "$2" ;;
+  list) [ $# -eq 1 ] || usage; list ;;
+  serve) [ $# -eq 1 ] || usage; serve ;;
   *) usage ;;
 esac
