@@ -10,7 +10,7 @@
 # - per-repo tooling (duckdb, pulumi, gcloud, ...), which belongs to each
 #   repo's own shell.nix
 {
-  imports = [ ./common.nix ];
+  imports = [ ./common.nix ./beads.nix ];
 
   home.username = "aliu";
   home.homeDirectory = "/home/aliu";
