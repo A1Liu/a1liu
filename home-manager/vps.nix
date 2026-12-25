@@ -36,6 +36,13 @@
     socat
   ];
 
+  xdg.configFile."aliu/env.sh".text = ''
+    case "''${NODE_OPTIONS-}" in
+      *--max-old-space-size*) ;;
+      *) export NODE_OPTIONS="--max-old-space-size=512''${NODE_OPTIONS:+ $NODE_OPTIONS}" ;;
+    esac
+  '';
+
   # The shared tmux.conf wraps the shell in `reattach-to-user-namespace`, which
   # is MacOS-only. Last `set` wins, so this undoes it.
   programs.tmux.extraConfig = lib.mkAfter ''

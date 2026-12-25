@@ -33,6 +33,10 @@ source_if_necessary() {
 export EDITOR='nvim'
 export VISUAL='nvim'
 
+if [ -e "$HOME/.config/aliu/env.sh" ]; then
+  . "$HOME/.config/aliu/env.sh"
+fi
+
 export BASH_SILENCE_DEPRECATION_WARNING=1
 export HOMEBREW_NO_AUTO_UPDATE=1
 
