@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+scope="${1:-}"
+[[ "$scope" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "usage: tasks <scope> <bd arguments>" >&2; exit 2; }
+shift
+
+dir="$HOME/.local/share/orchestrator/$scope"
+[ -d "$dir/.beads" ] || { echo "no scope $scope: see scope list, or scope new $scope" >&2; exit 1; }
+BEADS_DIR="$dir/.beads" exec bd "$@"

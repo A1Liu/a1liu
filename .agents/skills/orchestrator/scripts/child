@@ -2,11 +2,14 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: child start <dir> <name> <prompt file> | resume <dir> <name> <id> | link|trust|stop <name>" >&2
+  echo "usage: child <scope> start <dir> <name> <prompt file> | resume <dir> <name> <id> | link|trust|stop <name>" >&2
   exit 2
 }
 
-tmux_session=children
+[[ "${1:-}" =~ ^[a-z0-9][a-z0-9-]*$ ]] || usage
+[ -d "$HOME/.local/share/orchestrator/$1/.beads" ] || { echo "no scope $1: see scope list, or scope new $1" >&2; exit 1; }
+tmux_session="orch-$1"
+shift
 
 target() {
   echo "=$tmux_session:=$1"
@@ -45,6 +48,20 @@ exec zsh
 EOS
 )
 
+running_children() {
+  tmux list-sessions -F '#{session_name}' 2>/dev/null | grep '^orch-' | while read -r session; do
+    tmux list-panes -s -t "=$session" -F '#{pane_current_command}'
+  done | grep -cvxE 'zsh|bash' || true
+}
+
+admit() {
+  if (( $(running_children) >= 2 )); then
+    echo "wait: two children already running" >&2
+    exit 1
+  fi
+  "$(dirname "$0")/admit" >/dev/null
+}
+
 check() {
   [ -d "$1" ] || { echo "no directory $1" >&2; exit 1; }
   [[ "$2" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad name: $2" >&2; exit 1; }
@@ -67,6 +84,7 @@ start() {
   local id
   check "$1" "$2"
   [ -r "$3" ] || { echo "no prompt file $3" >&2; exit 1; }
+  admit
   id=$(cat /proc/sys/kernel/random/uuid)
   echo "id: $id"
   launch start "$1" "$2" "$id" "$(realpath "$3")"
@@ -74,6 +92,7 @@ start() {
 
 resume() {
   check "$1" "$2"
+  admit
   [[ "$3" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $3" >&2; exit 1; }
   launch resume "$1" "$2" "$3"
 }

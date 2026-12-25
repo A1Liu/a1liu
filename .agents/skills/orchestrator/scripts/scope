@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$HOME/.local/share/orchestrator"
+
+usage() {
+  echo "usage: scope list | new <name>" >&2
+  exit 2
+}
+
+case "${1:-}" in
+  list)
+    [ $# -eq 1 ] || usage
+    for dir in "$root"/*/; do
+      [ -d "$dir/.beads" ] && basename "$dir"
+    done
+    true
+    ;;
+  new)
+    [ $# -eq 2 ] || usage
+    [[ "$2" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "bad scope name: $2 (use a-z, 0-9 and -)" >&2; exit 1; }
+    dir="$root/$2"
+    [ -d "$dir/.beads" ] && { echo "scope $2 already exists" >&2; exit 1; }
+    mkdir -p "$dir/prompts"
+    (cd "$dir" && BEADS_DIR="$dir/.beads" bd init --non-interactive --skip-agents \
+      --skip-hooks --role maintainer --prefix "$2" --quiet) >&2
+    echo "created scope $2"
+    ;;
+  *) usage ;;
+esac
