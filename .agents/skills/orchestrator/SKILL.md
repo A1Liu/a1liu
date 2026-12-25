@@ -23,6 +23,9 @@ state and references to their output.
   (CI variables, shared databases) without his approval.
 - Work one task at a time per repo. Use a fork subagent for a quick side task
   that needs your context.
+- Message sessions on this machine with `SendMessage`, addressed by the name
+  `ListAgents` shows. It raises no permission card. Use `send_message` only for
+  sessions elsewhere.
 
 ## Task conventions
 
@@ -59,7 +62,7 @@ state and references to their output.
    that server's repo.
 4. `create_session` in that environment, with
    [repo-brief.md](repo-brief.md) filled in as the prompt and the task title as
-   the session title.
+   the session title. Put your own `ListAgents` name in the brief.
 5. Record the session id on the task.
 
 Never start a session for an aliu task: do it yourself, through a subagent
