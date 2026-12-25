@@ -72,16 +72,24 @@ pr_get() {
     | jq -er 'select(.state) | [.state, (.merged_at // ""), .draft, .number] | map(tostring) | join("\u001f")'
 }
 
+token_var() {
+  case "${1,,}" in
+    https://github.com/nycdsa/*) echo NYCDSA_ACCESS_TOKEN ;;
+    *) echo PERSONAL_ACCESS_TOKEN ;;
+  esac
+}
+
+declare -A tokens=()
+load_token() {
+  [ -v "tokens[$1]" ] && return
+  tokens[$1]=$(zsh -ic 'printf %s "${(P)1}" >&3' zsh "$1" 3>&1 >/dev/null 2>&1 </dev/null) || tokens[$1]=""
+}
+
 pr_state() {
-  local api auth=""
+  local api
   [[ "$1" =~ ^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([0-9]+)$ ]] || return 1
   api="https://api.github.com/repos/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}/pulls/${BASH_REMATCH[3]}"
-  if [ -n "${GH_TOKEN:-}" ]; then
-    auth="Authorization: Bearer $GH_TOKEN"
-  elif [ -n "${PERSONAL_ACCESS_TOKEN:-}" ]; then
-    auth="Authorization: Basic $(printf 'x-access-token:%s' "$PERSONAL_ACCESS_TOKEN" | base64 -w0)"
-  fi
-  { [ -n "$auth" ] && pr_get "$api" "$auth"; } || pr_get "$api" ""
+  { [ -n "$2" ] && pr_get "$api" "Authorization: Bearer $2"; } || pr_get "$api" ""
 }
 
 field() {
@@ -89,10 +97,12 @@ field() {
 }
 
 sync_task() {
-  local id url state merged_at draft number ready="" open=0 closed=() merged=() reason
+  local id url var state merged_at draft number ready="" open=0 closed=() merged=() reason
   id=$(field .id)
   for url in $(field '.urls[]'); do
-    if ! IFS=$'\x1f' read -r state merged_at draft number < <(pr_state "$url"); then
+    var=$(token_var "$url")
+    load_token "$var"
+    if ! IFS=$'\x1f' read -r state merged_at draft number < <(pr_state "$url" "${tokens[$var]}"); then
       echo "$id: could not read $url" >&2
       return
     fi
