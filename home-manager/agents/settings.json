@@ -1,6 +1,7 @@
 {
   "permissions": {
-    "defaultMode": "auto"
+    "defaultMode": "auto",
+    "allow": ["mcp__claude-code-remote__send_message"]
   },
   "tui": "fullscreen",
   "theme": "dark",
