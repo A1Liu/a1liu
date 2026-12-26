@@ -19,10 +19,11 @@ import {
   tokenVar,
 } from "./task.ts";
 
-const task = (
-  id: string,
-  fields: Partial<z.input<typeof taskSchema>> = {}
-): Task =>
+type Fields = Partial<Omit<z.input<typeof taskSchema>, "metadata">> & {
+  metadata?: unknown;
+};
+
+const task = (id: string, fields: Fields = {}): Task =>
   taskSchema.parse({
     id,
     title: id.toUpperCase(),
@@ -69,6 +70,13 @@ describe("category", () => {
     expect(category(task("a9"), none)).toBe("progress");
     expect(category(task("b1", { status: "pinned" }), none)).toBe("other");
   });
+});
+
+test("bad metadata fields fall back to empty", () => {
+  expect(
+    task("t01", { metadata: { prs: "x", stuck: null, merged: "#1" } }).metadata
+  ).toMatchObject({ prs: [], merged: [], stuck: undefined });
+  expect(task("t02", { metadata: null }).metadata.prs).toEqual([]);
 });
 
 describe("next", () => {
@@ -227,7 +235,7 @@ test("syncedPrs reads GitHub PRs of open tasks only", () => {
 });
 
 describe("decideSync", () => {
-  const t = (fields: Partial<z.input<typeof taskSchema>> = {}) =>
+  const t = (fields: Fields = {}) =>
     task("t01", { status: "in_progress", labels: ["repo:foo"], ...fields });
   const pr = (
     number: number,
@@ -242,7 +250,10 @@ describe("decideSync", () => {
     ...fields,
   });
   const merged = pr(1, "closed", { merged_at: "2026-01-01T00:00:00Z" });
-  const stuck = t({ status: "blocked", metadata: { closed: ["#9"] } });
+  const stuck = t({
+    status: "blocked",
+    metadata: { closed: ["#9"], stuck: "PR closed without merging: #9" },
+  });
 
   test("closes a task whose PRs all merged or closed", () => {
     expect(decideSync(t(), [merged, pr(2, "closed")], false)).toEqual({
@@ -281,6 +292,20 @@ describe("decideSync", () => {
       )
     ).toEqual({ kind: "none" });
     expect(stuckReason(["#2", "#3"])).toBe("PR closed without merging: #2 #3");
+  });
+
+  test("keeps a closed PR reported once, after a restart or a new reason", () => {
+    const closed = [pr(2, "closed")];
+    const meta = { closed: ["#2"] };
+    expect(decideSync(t({ metadata: meta }), closed, false)).toEqual({
+      kind: "none",
+    });
+    const user = t({
+      status: "blocked",
+      metadata: { ...meta, stuck: "creds" },
+    });
+    expect(decideSync(user, closed, false)).toEqual({ kind: "none" });
+    expect(decideSync(user, [pr(3, "open")], false)).toEqual({ kind: "none" });
   });
 
   test("unsticks a task stuck by sync once a PR is open", () => {
@@ -450,6 +475,28 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
     const id = cli("todo", "file/x", "Nowhere").out.trim();
     cli("go", id);
     expect(cli("next")).toMatchObject({ code: 0 });
+    cli("done", id);
+  }, 60_000);
+
+  test("takes arguments that start with a dash", () => {
+    const id = cli("todo", "foo", "--fix it").out.trim();
+    expect(cli("stuck", id, "-x broke").code).toBe(0);
+    const shown = JSON.parse(bd("show", id, "--json"))[0];
+    expect(shown).toMatchObject({
+      title: "--fix it",
+      metadata: { stuck: "-x broke" },
+    });
+    cli("done", id);
+  }, 60_000);
+
+  test("a PR reviewed again becomes the latest", () => {
+    const id = cli("todo", "foo", "Twice").out.trim();
+    for (const n of [5, 6, 5])
+      cli("review", id, `https://github.com/o/foo/pull/${n}`);
+    expect(JSON.parse(bd("show", id, "--json"))[0].metadata.prs).toEqual([
+      "https://github.com/o/foo/pull/6",
+      "https://github.com/o/foo/pull/5",
+    ]);
     cli("done", id);
   }, 60_000);
 

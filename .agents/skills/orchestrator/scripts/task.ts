@@ -11,21 +11,22 @@ export const labels = {
   parked: "parked",
 } as const;
 
-const strings = z.array(z.string()).default([]);
+const strings = z.array(z.string()).catch([]);
+const text = z.string().optional().catch(undefined);
 const nullableStrings = z
   .array(z.string())
   .nullish()
   .transform((v) => v ?? []);
 
 export const metaSchema = z.looseObject({
-  session_id: z.string().optional(),
-  session_url: z.string().optional(),
-  stuck: z.string().optional(),
+  session_id: text,
+  session_url: text,
+  stuck: text,
   closed: strings,
   prs: strings,
   refs: strings,
   merged: strings,
-  synced_review: z.string().optional(),
+  synced_review: text,
 });
 export type Meta = z.output<typeof metaSchema>;
 
@@ -37,7 +38,7 @@ export const taskSchema = z.object({
   created_at: z.string(),
   labels: nullableStrings,
   defer_until: z.string().nullish(),
-  metadata: metaSchema.nullish().transform((v) => v ?? metaSchema.parse({})),
+  metadata: metaSchema.catch(() => metaSchema.parse({})),
 });
 export type Task = z.output<typeof taskSchema>;
 
@@ -233,7 +234,10 @@ export function decideSync(
     .map((pr) => `#${pr.number}`);
   const live = prs.filter((pr) => pr.state !== "closed");
   const ready = live.filter((pr) => pr.draft === false).at(-1)?.url ?? null;
-  const syncStuck = task.status === "blocked" && meta.closed.length > 0;
+  const syncStuck =
+    task.status === "blocked" &&
+    meta.closed.length > 0 &&
+    meta.stuck === stuckReason(meta.closed);
   if (live.length === 0) {
     if (meta.refs.length > 0) return { kind: "none" };
     if (merged.length > 0) {
@@ -242,7 +246,7 @@ export function decideSync(
         ? { kind: "none" }
         : { kind: "await-deploy", merged };
     }
-    return syncStuck && meta.closed.join(" ") === closed.join(" ")
+    return meta.closed.join(" ") === closed.join(" ")
       ? { kind: "none" }
       : { kind: "stuck", closed };
   }
@@ -309,15 +313,14 @@ export class Store {
   }
 
   update(id: string, { status, add, remove, unset, set }: Change): void {
-    this.bd(
-      "update",
-      id,
+    if (set) this.bd("update", id, "--metadata", JSON.stringify(set));
+    const change = [
       ...flags("-s", [status]),
       ...flags("--add-label", add),
       ...flags("--remove-label", remove),
-      ...flags("--unset-metadata", unset)
-    );
-    if (set) this.bd("update", id, "--metadata", JSON.stringify(set));
+      ...flags("--unset-metadata", unset),
+    ];
+    if (change.length > 0) this.bd("update", id, ...change);
   }
 
   show(id: string): Task {
@@ -482,9 +485,9 @@ function review(store: Store, id: string, target: string): void {
     status: "in_progress",
     add: [labels.review],
     remove: [labels.deploy],
-    unset: ["stuck", "closed"],
+    unset: ["stuck"],
     set: pr
-      ? { prs: uniq([...prs, pr]), synced_review: pr }
+      ? { prs: [...prs.filter((u) => u !== pr), pr], synced_review: pr }
       : { refs: uniq([...refs, target]) },
   });
 }
@@ -503,6 +506,7 @@ export function program(scope: string): Command {
     cli
       .command(spec)
       .description(description)
+      .allowUnknownOption()
       .action(async (...args) => {
         await action(...args);
       });
@@ -560,7 +564,7 @@ export function program(scope: string): Command {
       store.update(id, {
         status: "in_progress",
         remove: [labels.todo, labels.parked],
-        unset: ["stuck", "closed"],
+        unset: ["stuck"],
         set: { session_id: session, session_url: link },
       })
   );
@@ -584,7 +588,6 @@ export function program(scope: string): Command {
   command("stuck <id> <reason>", "the child cannot go on", (id, reason) =>
     store.update(id, {
       status: "blocked",
-      unset: ["closed"],
       set: { stuck: reason },
     })
   );
