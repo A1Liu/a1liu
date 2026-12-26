@@ -37,13 +37,12 @@ seed() {
   [ -f "$HOME/.claude/.credentials.json" ] || return 0
   [ ! -e "$target" ] || [ -f "$target" ] || [ -L "$target" ] || return 0
   if [ -f "$target" ] && [ ! -L "$target" ] \
-    && jq -e '.claudeAiOauth.refreshToken // "" | length > 0' "$target" >/dev/null 2>&1; then
+    && timeout 5 jq -e '.claudeAiOauth.refreshToken // "" | length > 0' "$target" >/dev/null 2>&1; then
     return 0
   fi
-  copy=$(mktemp "$1/.credentials.XXXXXX") || return 0
+  copy=$(mktemp "$(dirname "$1")/.credentials.XXXXXX") || return 0
   if jq -e '{claudeAiOauth: (.claudeAiOauth | del(.refreshToken, .refreshTokenExpiresAt))}
-      | select(.claudeAiOauth.accessToken)' "$HOME/.claude/.credentials.json" >"$copy" 2>/dev/null \
-    && { [ -L "$target" ] || ! cmp -s "$copy" "$target"; }; then
+      | select(.claudeAiOauth.accessToken)' "$HOME/.claude/.credentials.json" >"$copy" 2>/dev/null; then
     mv -fT "$copy" "$target" || rm -f "$copy"
   else
     rm -f "$copy"
@@ -58,9 +57,9 @@ onboard() {
   elif [ -e "$target" ] && [ ! -L "$target" ]; then
     return 0
   fi
-  copy=$(mktemp "$1/.claude.json.XXXXXX") || return 0
-  if jq -s '(.[1] | if type == "object" then . else {} end)
-      + (.[0] | {hasCompletedOnboarding, lastOnboardingVersion, hasSeenAutoModeEntryWarning, remoteDialogSeen}
+  copy=$(mktemp "$(dirname "$1")/.claude.json.XXXXXX") || return 0
+  if timeout 5 jq -s '(.[1] | if type == "object" then . else {} end)
+      + (.[0] | {hasCompletedOnboarding, lastOnboardingVersion, remoteDialogSeen}
         | with_entries(select(.value != null)))' "$HOME/.claude.json" "$base" >"$copy" 2>/dev/null; then
     mv -fT "$copy" "$target" || rm -f "$copy"
   else
