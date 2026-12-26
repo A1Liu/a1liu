@@ -158,11 +158,13 @@ sync_task() {
 
 declare -A deploys=()
 sync() {
-  local list rows row repo
+  local kv list rows row repo
   local -a ids
+  kv=$(tasks kv list --json)
+  kv=$(jq -r 'keys[] | select(startswith("deploys:")) | ltrimstr("deploys:")' <<<"$kv")
   while IFS= read -r repo; do
-    deploys[$repo]=1
-  done < <(tasks kv list --json | jq -r 'keys[] | select(startswith("deploys:")) | ltrimstr("deploys:")')
+    [ -z "$repo" ] || deploys[$repo]=1
+  done <<<"$kv"
   list=$(tasks list --json --limit 0)
   mapfile -t ids < <(jq -r '.[] | select(.status != "closed") | .id' <<<"$list")
   [ ${#ids[@]} -gt 0 ] || return 0
@@ -250,7 +252,7 @@ case "$command" in
     ;;
   rework)
     need $# 1
-    tasks update "$1" --remove-label "$review_label" >/dev/null
+    tasks update "$1" --remove-label "$review_label" --remove-label "$deploy_label" >/dev/null
     ;;
   done)
     need $# 1 2
