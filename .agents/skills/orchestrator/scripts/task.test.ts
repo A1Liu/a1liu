@@ -238,6 +238,21 @@ describe("prUrls", () => {
   });
 });
 
+test("only a newline starts a note line, as in jq", () => {
+  const t = task("t01", {
+    notes:
+      "x\u2028pr: https://github.com/o/r/pull/5\ry\rpr: https://github.com/o/r/pull/6\npr: https://github.com/o/r/pull/7",
+  });
+  expect(prUrls(t)).toEqual(["https://github.com/o/r/pull/7"]);
+});
+
+test("a blocker with no title renders as jq does", () => {
+  const all = [task("t01", { title: null }), task("t02")];
+  expect(list(all, [{ id: "t02", blocked_by: ["t01"] }], {})).toContain(
+    "- `t02` T02, blocked by `t01` \n"
+  );
+});
+
 describe("syncRow", () => {
   test("marks a task stuck by sync itself", () => {
     const row = syncRow(
@@ -523,10 +538,45 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
     ).toEqual([ask]);
   }, 60_000);
 
+  test("parks only a task with a session id", () => {
+    const id = cli("todo", "foo", "Park me").out.trim();
+    cli("start", id, "", "none");
+    expect(cli("park", id)).toMatchObject({ code: 1 });
+    cli("start", id, "5678-abcd", "none");
+    expect(cli("park", id).code).toBe(0);
+  }, 60_000);
+
+  test("sync tries every task, then fails without a token", () => {
+    const ids = ["One", "Two"].map((title) =>
+      cli("todo", "foo", title).out.trim()
+    );
+    for (const [i, id] of ids.entries()) {
+      cli("review", id, `https://github.com/o/foo/pull/${i + 1}`);
+    }
+    const p = Bun.spawnSync({
+      cmd: [join(import.meta.dir, "task"), "t", "sync"],
+      env: { ...process.env, HOME: home, PERSONAL_ACCESS_TOKEN: "" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(p.exitCode).toBe(1);
+    const err = p.stderr.toString();
+    for (const [i, id] of ids.entries()) {
+      expect(err).toContain(
+        `${id}: cannot read https://github.com/o/foo/pull/${
+          i + 1
+        }: PERSONAL_ACCESS_TOKEN is empty, or zsh -ic could not read it\n`
+      );
+    }
+  }, 60_000);
+
   test("refuses bad arguments with usage", () => {
     expect(cli("go").code).toBe(2);
     expect(cli("bogus").code).toBe(2);
     expect(cli("review", "t-x", "   ").code).toBe(2);
+    expect(
+      cli("review", "t-x", "a\u2028pr: https://github.com/o/r/pull/5").code
+    ).toBe(2);
     expect(cli("deploys", "foo", "maybe").code).toBe(2);
     expect(cli().code).toBe(2);
   }, 60_000);

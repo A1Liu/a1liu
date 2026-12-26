@@ -184,8 +184,8 @@ function scan(text: string | null | undefined, pattern: RegExp): string[] {
   return [...(text ?? "").matchAll(pattern)].map((m) => m[1]);
 }
 
-const prNote = /^pr: (\S+)/gm;
-const refNote = /^ref: (.+)$/gm;
+const prNote = /(?<=^|\n)pr: (\S+)/g;
+const refNote = /(?<=^|\n)ref: ([^\n]+)/g;
 
 function prLinks(task: Task): string[] {
   return dedupe(
@@ -207,7 +207,11 @@ function reviewRefs(task: Task): string[] {
 function ref(task: Task): string {
   const pr = task.external_ref ?? "";
   const url = pr.startsWith("https://") ? pr : task.metadata?.session_url;
-  return `\`${task.id}\` ` + link(str(task.title), url);
+  const title = task.title ?? null;
+  const linked = link(title ?? "null", url);
+  return (
+    `\`${task.id}\` ` + (title === null && linked === "null" ? "" : linked)
+  );
 }
 
 const sections: [Category, string][] = [
@@ -466,9 +470,15 @@ export function tsv(values: string[]): string {
 
 const scripts = import.meta.dir;
 
+export class Exit extends Error {
+  constructor(readonly code: number) {
+    super(`exit ${code}`);
+  }
+}
+
 function usage(): never {
   process.stderr.write(usageText);
-  process.exit(2);
+  throw new Exit(2);
 }
 
 function need(n: number, min: number, max = min): void {
@@ -489,7 +499,7 @@ function run(
 }
 
 function check(result: { code: number; out: string }): string {
-  if (result.code !== 0) process.exit(result.code);
+  if (result.code !== 0) throw new Exit(result.code);
   return result.out;
 }
 
@@ -738,8 +748,10 @@ export async function main(argv: string[]): Promise<number> {
     case "todo": {
       need(n, 2);
       const repo = repoLabel(args[0]);
-      process.stdout.write(
-        store.bd(["q", "-l", `${labels.todo},repo:${repo}`, "--", args[1]])
+      console.log(
+        chomp(
+          store.bd(["q", "-l", `${labels.todo},repo:${repo}`, "--", args[1]])
+        )
       );
       break;
     }
@@ -813,7 +825,7 @@ export async function main(argv: string[]): Promise<number> {
       try {
         session = (JSON.parse(shown.out) as Task[])[0]?.metadata?.session_id;
       } catch {}
-      if (!truthy(session) || shown.code !== 0) {
+      if (!truthy(session) || str(session) === "" || shown.code !== 0) {
         console.error(`${id} has no session to park: run task start first`);
         return 1;
       }
@@ -845,7 +857,7 @@ export async function main(argv: string[]): Promise<number> {
           target
         );
       const other =
-        /^https:\/\/\S+\/(pull|merge_requests)\/[0-9]+([/?#]\S*)?$/.test(
+        /^https:\/\/[^ \t\n\v\f\r]+\/(pull|merge_requests)\/[0-9]+([/?#][^ \t\n\v\f\r]*)?$/.test(
           target
         );
       const pr = github ? github[1] : other ? target : "";
@@ -871,7 +883,12 @@ export async function main(argv: string[]): Promise<number> {
         ]);
         store.bd(["update", id, "--metadata", metadata({ synced_review: pr })]);
       } else {
-        if (!/\S/.test(target) || /[\x00-\x1f\x7f]/.test(target)) usage();
+        if (
+          !/[^ \t\n\v\f\r]/.test(target) ||
+          /[\p{Cc}\p{Zl}\p{Zp}]/u.test(target)
+        ) {
+          usage();
+        }
         store.bd(["update", id, ...moved, "--append-notes", `ref: ${target}`]);
       }
       break;
@@ -924,7 +941,7 @@ export async function main(argv: string[]): Promise<number> {
       need(n, 0);
       const repos = repoUrls(store.json<Task[]>(["list", "--limit", "0"]));
       store.wake();
-      process.stdout.write(list(store.all(), store.blocked(), repos) + "\n");
+      console.log(list(store.all(), store.blocked(), repos));
       break;
     }
     case "sync":
@@ -936,4 +953,11 @@ export async function main(argv: string[]): Promise<number> {
   return 0;
 }
 
-if (import.meta.main) process.exit(await main(process.argv.slice(2)));
+if (import.meta.main) {
+  try {
+    process.exitCode = await main(process.argv.slice(2));
+  } catch (e) {
+    if (!(e instanceof Exit)) throw e;
+    process.exitCode = e.code;
+  }
+}
