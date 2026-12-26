@@ -113,6 +113,7 @@ if [ "$CHILD_MODE" = resume ]; then
 else
   set -- --session-id "$CHILD_ID" "$(cat "$CHILD_PROMPT")"
 fi
+[ -z "$CHILD_SETTINGS" ] || set -- --settings "$CHILD_SETTINGS" "$@"
 "$HOME/.local/bin/claude" --remote-control "$CHILD_NAME" --permission-mode auto "$@"
 exec zsh
 EOS
@@ -151,11 +152,19 @@ worktree() {
   echo "$(dirname "$repo")/$(basename "$repo")-worktrees/$2"
 }
 
+sandboxed() {
+  [ "$1" != "$orchestrator" ] && [ "$("$(dirname "$0")/tasks" "$scope" kv get sandbox 2>/dev/null)" = on ]
+}
+
 launch() {
-  local mode="$1" dir="$2" name="$3" id="$4" prompt="${5:-}"
+  local mode="$1" dir="$2" name="$3" id="$4" prompt="${5:-}" settings=""
+  if sandboxed "$name"; then
+    settings=$("$(dirname "$0")/../../sandbox/scripts/preset" child "$dir" --hide "$HOME/.local/share/orchestrator" | jq -c .)
+  fi
   tmux has-session -t "=$tmux_session" 2>/dev/null || tmux new-session -d -s "$tmux_session" 9>&-
   tmux new-window -d -t "$tmux_session:" -n "$name" -c "$dir" \
     -e "CHILD_MODE=$mode" -e "CHILD_NAME=$(title "$name")" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
+    -e "CHILD_SETTINGS=$settings" \
     zsh -ic "$run_claude" 9>&-
   link "$name"
 }
