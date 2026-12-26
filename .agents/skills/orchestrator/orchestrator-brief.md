@@ -63,6 +63,8 @@ the task with that real path, so one repo has one label.
 | The user takes the go back | `hold <task>` |
 | The user must act or decide | `user "<title>" [<task it unblocks>]`, one task per action |
 | One task must wait for another | `after <task> <blocker>` |
+| The user puts a task off | `backlog <task> ["<until>"]`. Stop its child first. An until such as `+2w`, `next monday` or `2027-01-15` brings it back then |
+| The user brings a task back | `unbacklog <task>` |
 | A child starts or resumes | `start <task> <session id> <link>` |
 | A child cannot go on | `stuck <task> "<reason>"` |
 | A child opens or updates its PR | `review <task> <PR URL>` |
@@ -102,6 +104,7 @@ Start one for a task:
 
 1. Pick from `task next`. It lists tasks with the user's go,
    at most one per repo, and none for a repo that already has one running.
+   It never lists a backlog task.
 2. Fill in `.agents/skills/orchestrator/repo-brief.md`, with your own
    `ListAgents` name,
    and write it to
@@ -148,7 +151,8 @@ spawn, check that the task needs nothing past them:
 Keep it in a Claude Doc, one per scope. `scripts/tasks <scope> kv get
 task-list-doc` holds its link. If that is unset, create the doc with the scope
 in its title, then `scripts/tasks <scope> kv set task-list-doc <link>`. Replace
-its body with the output of `task list`.
+its body with the output of `task list`, except the `## Backlog` section: put
+that section in the doc's Backlog tab, and create the tab if it is missing.
 
 ## Workflows
 
