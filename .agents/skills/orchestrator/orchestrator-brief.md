@@ -62,6 +62,7 @@ the task with that real path, so one repo has one label.
 | When | Run |
 | --- | --- |
 | The user says to add a task | `todo <repo> "<title>"` |
+| The task changes another repo too | `also <task> <repo>`, once per repo |
 | The user says to queue it, or asks for repo work with none of these words | `todo`, then `go` |
 | The user says to do it immediately | `todo`, then `go`, then `scripts/tasks <scope> update <task> -p 0` so `task next` offers it first |
 | The user gives the go | `go <task>` |
@@ -110,7 +111,9 @@ Give a task to its repo's child:
 
 1. Pick from `task next`. It lists tasks with the user's go,
    at most one per repo, and none for a repo with a task still in progress.
-   It never lists a backlog task.
+   It never lists a backlog task. A task with several repos needs a child
+   started for it, not a handoff. Until `scripts/child` takes several repos,
+   leave such a task queued and tell the user.
 2. Write the brief with `scripts/brief <scope> <task id> "<your ListAgents
    name>"`, with what done looks like, links and constraints on stdin. Pass
    the prompt file it prints to step 3 or 4. A rule every child's brief needs
