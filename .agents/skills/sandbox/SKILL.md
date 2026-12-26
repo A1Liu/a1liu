@@ -6,7 +6,8 @@ description: Run a whole Claude session in bubblewrap, limited to one git worktr
 # Sandbox
 
 `scripts/wrap child` runs a command, such as `claude`, in bubblewrap for one
-linked git worktree. `scripts/` is this skill's `scripts/`, at
+linked worktree of one repo. It refuses a worktree whose git metadata leads
+to another repo or another worktree. `scripts/` is this skill's `scripts/`, at
 `.agents/skills/sandbox/scripts/` in this repo. Run `scripts/wrap` for its
 usage. Inside:
 
@@ -22,13 +23,16 @@ usage. Inside:
   A refresh token works only once, so a copy of it would log the user out
   when either side refreshed. The copy expires with the user's own access
   token: if no session outside the sandbox refreshes that in time, the child
-  fails to authenticate, and may need a restart once one does. After `/login` in the child, it keeps
-  its own login, and `wrap` leaves that alone.
+  fails to authenticate, and may need a restart once one does. After
+  `/login` in the child, it keeps its own login, and `wrap` leaves that
+  alone.
 - First run: before each start, `wrap` copies the user's onboarding state and
   whether they saw the Remote Control notice into the config dir's
   `.claude.json`, and nothing else from the user's. The theme comes
   from `settings.json`.
-- Hidden: `~/.claude` except its `hooks`, `~/.claude.json`,
+- Hidden: `~/code` except the worktree and the repo's git store, so other
+  repos and the main checkout's files are out of sight. `~/.claude` except
+  its `hooks`, `~/.claude.json`,
   `~/.local/share/claude` except the command itself, the other children's
   config dirs, `~/.local/share/orchestrator`, `/run/user/<uid>` and the
   system bus. `/tmp` is empty and private, so no tmux or other socket there
