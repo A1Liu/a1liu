@@ -172,8 +172,9 @@ default.
 - While it is on, `scripts/child` runs each child's whole `claude` process
   through the sandbox skill's `wrap` (`.agents/skills/sandbox/`). Each repo's
   child gets its own Claude config under
-  `~/.local/share/claude-children/<scope>/`, so it starts logged out: the
-  user logs in once per repo with `/login` in its window.
+  `~/.local/share/claude-children/<scope>/`, with a copy of the user's
+  login. If a child cannot authenticate, tell the user: `/login` in its
+  window gives it a login of its own.
 - A child's session keeps the sandbox setting it started with, also for tasks
   handed to it.
 - If `scripts/child` refuses over the sandbox, tell the user and leave the
