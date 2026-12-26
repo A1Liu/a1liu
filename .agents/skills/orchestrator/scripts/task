@@ -191,12 +191,15 @@ wake() {
 }
 
 query() {
+  local all blocked
   wake
+  all=$(tasks list --json --limit 0)
+  blocked=$(tasks blocked --json)
   jq -nr -L "$(dirname "$0")" \
     --arg user "$user_label" --arg todo "$todo_label" --arg review "$review_label" --arg deploy "$deploy_label" \
     --arg parked "$parked_label" \
-    --argjson all "$(tasks list --json --limit 0)" \
-    --argjson blocked "$(tasks blocked --json)" \
+    --slurpfile all <(printf '%s' "$all") \
+    --slurpfile blocked <(printf '%s' "$blocked") \
     --argjson repos "$repos" \
     "include \"task\"; $1"
 }
