@@ -49,7 +49,9 @@ does not count as a child.
 ## Task conventions
 
 `task` below is `scripts/task <scope>`; run it with no command for its usage.
-Change task state only through it. Use `scripts/tasks` for reads and `kv`.
+Change task state only through it. Use `scripts/tasks` for reads, `kv`, and
+`update` of a task's text fields or priority. Never run `scripts/tasks <scope>
+edit`: it opens `$EDITOR` and blocks your session.
 
 A `<repo>` is the main checkout's path under `~/code`, such as `foo` or
 `repos/foo`. Each part holds letters, digits, `.`, `_` and `-`, starts with a
