@@ -19,7 +19,8 @@ Task `<task id>`: <title>
   `just switch`. Send root steps to the orchestrator.
 - Report to the orchestrator with `SendMessage` to `<orchestrator name>`
   (load it with ToolSearch if needed), not `send_message`. Send the PR link as
-  it opens, any blocker at once, and anything the user must do (root steps,
+  it opens, or for work that is not a PR, a doc link, `branch@sha` or file
+  path. Send any blocker at once, and anything the user must do (root steps,
   approvals, secrets) as a separate line.
 - Push checks to CI rather than running heavy builds here: memory is tight.
   If you must run `tsc`, set `NODE_OPTIONS=--max-old-space-size=384`.
