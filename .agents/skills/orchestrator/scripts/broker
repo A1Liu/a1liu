@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+import ctypes
+import json
+import os
+import re
+import signal
+import socket
+import socketserver
+import stat
+import subprocess
+import sys
+import tempfile
+
+USAGE = """usage: broker serve <scope> <socket>
+       broker call <socket> <scope> <child arguments>..."""
+LIMIT = 1 << 20
+SCOPE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
+
+
+def usage():
+    print(USAGE, file=sys.stderr)
+    sys.exit(2)
+
+
+def receive(connection):
+    data = b""
+    while len(data) <= LIMIT:
+        chunk = connection.recv(65536)
+        if not chunk:
+            return data
+        data += chunk
+    return None
+
+
+class Refused(Exception):
+    pass
+
+
+def prompt_copy(path, prompts, spool):
+    if not os.path.isabs(path):
+        raise Refused(f"pass the prompt file as an absolute path under {prompts}")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        raise Refused(f"cannot open {path}: {error.strerror}")
+    try:
+        real = os.readlink(f"/proc/self/fd/{fd}")
+        if not real.startswith(prompts) or not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Refused(f"prompt files live in {prompts}")
+        data = b""
+        while len(data) <= LIMIT:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            data += chunk
+        if len(data) > LIMIT:
+            raise Refused(f"{path} is over {LIMIT} bytes")
+    finally:
+        os.close(fd)
+    copy, name = tempfile.mkstemp(dir=spool, prefix=os.path.basename(real) + ".")
+    with os.fdopen(copy, "wb") as out:
+        out.write(data)
+    return name
+
+
+def checked(args, scope, prompts, spool):
+    if len(args) < 3 or args[0] != scope:
+        raise Refused(f"this orchestrator owns only scope {scope}")
+    command, target = args[1], args[2]
+    shapes = {"start": (5, 4), "handoff": (4, 3), "resume": (3, None), "link": (3, None), "trust": (3, None), "stop": (3, None)}
+    if command not in shapes:
+        raise Refused(f"the broker does not run child {command}")
+    if target == "orchestrator" and command != "link":
+        raise Refused("only the user's session starts, resumes or stops the orchestrator")
+    count, prompt = shapes[command]
+    if len(args) != count and not (command == "resume" and len(args) == 4):
+        raise Refused(f"wrong number of arguments for child {command}")
+    if prompt is not None:
+        args = args[:prompt] + [prompt_copy(args[prompt], prompts, spool)] + args[prompt + 1 :]
+    return args
+
+
+def serve(scope, path):
+    here = os.path.dirname(os.path.realpath(__file__))
+    root = os.path.realpath(os.path.expanduser(f"~/.local/share/orchestrator/{scope}"))
+    prompts = root + "/prompts/"
+    spool = tempfile.mkdtemp(prefix="broker-spool.", dir=os.path.dirname(path))
+    env = {k: v for k, v in os.environ.items() if k != "ORCHESTRATOR_BROKER"}
+
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            data = receive(self.request)
+            try:
+                if data is None:
+                    raise Refused(f"request over {LIMIT} bytes")
+                args = [a.decode("utf-8", "surrogateescape") for a in data.split(b"\0")]
+                if args and args[-1] == "":
+                    args.pop()
+                args = checked(args, scope, prompts, spool)
+                done = subprocess.run(
+                    [os.path.join(here, "child"), *args], env=env, stdin=subprocess.DEVNULL,
+                    capture_output=True, timeout=900,
+                )
+                reply = {"stdout": done.stdout.decode(errors="replace"), "stderr": done.stderr.decode(errors="replace"), "code": done.returncode}
+            except Refused as error:
+                reply = {"stdout": "", "stderr": f"broker: {error}\n", "code": 1}
+            except subprocess.TimeoutExpired:
+                reply = {"stdout": "", "stderr": "broker: child took over 900 seconds\n", "code": 1}
+            self.request.sendall(json.dumps(reply).encode())
+
+    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    old = os.umask(0o077)
+    server = socketserver.ThreadingUnixStreamServer(path, Handler)
+    os.umask(old)
+    server.daemon_threads = True
+    try:
+        server.serve_forever()
+    finally:
+        for name in os.listdir(spool):
+            os.unlink(os.path.join(spool, name))
+        os.rmdir(spool)
+
+
+def call(path, args):
+    connection = socket.socket(socket.AF_UNIX)
+    try:
+        connection.connect(path)
+        connection.sendall(b"\0".join(a.encode("utf-8", "surrogateescape") for a in args) + b"\0")
+        connection.shutdown(socket.SHUT_WR)
+        data = b""
+        while True:
+            chunk = connection.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+        reply = json.loads(data)
+    except (OSError, ValueError) as error:
+        sys.exit(f"the broker at {path} did not answer: {error}; ask the user to resume the orchestrator")
+    sys.stdout.write(reply["stdout"])
+    sys.stderr.write(reply["stderr"])
+    sys.exit(reply["code"])
+
+
+def main(argv):
+    if len(argv) == 3 and argv[0] == "serve" and SCOPE.fullmatch(argv[1]):
+        serve(argv[1], argv[2])
+    elif len(argv) >= 3 and argv[0] == "call":
+        call(argv[1], argv[2:])
+    else:
+        usage()
+
+
+main(sys.argv[1:])

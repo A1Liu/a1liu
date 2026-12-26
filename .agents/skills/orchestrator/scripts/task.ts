@@ -369,6 +369,7 @@ function repoUrls(all: Task[]): Record<string, string> {
 const tokens = new Map<string, string>();
 
 function token(name: string): string {
+  if (!tokens.has(name) && process.env[name]) tokens.set(name, process.env[name]);
   if (!tokens.has(name)) {
     const script = `zsh -ic 'printf %s "\${(P)1}" >&3' zsh "$1" 3>&1 >/dev/null 2>&1 </dev/null`;
     const read = run(["sh", "-c", script, "sh", name], true);

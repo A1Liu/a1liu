@@ -200,7 +200,13 @@ default.
   `task park` the task, then `scripts/child <scope> stop ~/code/<repo>`. Once
   they fix it, start the task again. `start` reuses the worktree and branch,
   and records a new session.
-- Your own session is never sandboxed yet.
+- Your own session runs sandboxed only when the user sets kv
+  `orchestrator-sandbox on` and resumes you. Then `scripts/child` reaches
+  tmux through a broker that runs it on the host for your scope only, and
+  `SendMessage` reaches no session: report to the user in this session, and
+  read children's progress from their PRs and task state. kv
+  `orchestrator-tokens` lists the `*_ACCESS_TOKEN` variables you get,
+  `PERSONAL_ACCESS_TOKEN` by default; the first is also `GH_TOKEN`.
 
 ## The user's task list
 

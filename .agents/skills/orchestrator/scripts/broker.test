@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+scripts=$(cd "$(dirname "$0")" && pwd)
+root=$(mktemp -d "${TMPDIR:-/tmp}/broker-test.XXXXXX")
+trap 'kill ${server:+"$server"} 2>/dev/null || true; rm -rf -- "$root"' EXIT
+failures=0
+
+check() {
+  if [ "$2" = "$3" ]; then
+    echo "ok: $1"
+  else
+    echo "FAIL: $1: expected [$3], got [$2]"
+    failures=$((failures + 1))
+  fi
+}
+
+export HOME="$root/home"
+prompts="$HOME/.local/share/orchestrator/s/prompts"
+mkdir -p "$prompts" "$HOME/.local/share/orchestrator/s/.beads" "$HOME/.local/share/orchestrator/o/.beads" "$root/bin"
+cp "$scripts/broker" "$root/bin/broker"
+cat >"$root/bin/child" <<'EOF'
+#!/bin/sh
+echo "child $*"
+for arg; do case "$arg" in "$HOME"/*) ;; /*) [ -f "$arg" ] && echo "prompt: $(cat "$arg")";; esac; done
+[ "$2" != stop ] || exit 7
+EOF
+chmod +x "$root/bin/child"
+"$root/bin/broker" serve s "$root/sock" &
+server=$!
+for _ in $(seq 50); do [ ! -S "$root/sock" ] || break; sleep 0.1; done
+
+call() {
+  "$root/bin/broker" call "$root/sock" "$@" 2>&1 && echo "exit 0" || echo "exit $?"
+}
+
+echo hello >"$prompts/t1.md"
+echo secret >"$root/outside"
+ln -s "$root/outside" "$prompts/link.md"
+mkfifo "$prompts/fifo.md"
+
+check "runs child for its scope" "$(call s link r)" "child s link r
+exit 0"
+check "passes the exit status" "$(call s stop r)" "child s stop r
+exit 7"
+check "refuses another scope" "$(call o link r)" "broker: this orchestrator owns only scope s
+exit 1"
+check "refuses other commands" "$(call s list r)" "broker: the broker does not run child list
+exit 1"
+check "refuses extra arguments" "$(call s link r x)" "broker: wrong number of arguments for child link
+exit 1"
+check "links the orchestrator" "$(call s link orchestrator)" "child s link orchestrator
+exit 0"
+for command in "start orchestrator $prompts/t1.md" "resume orchestrator" "stop orchestrator"; do
+  read -ra words <<<"$command"
+  check "refuses to ${words[0]} the orchestrator" "$(call s "${words[@]}")" \
+    "broker: only the user's session starts, resumes or stops the orchestrator
+exit 1"
+done
+out=$(call s start "$HOME/code/r" t1 "$prompts/t1.md")
+check "copies the prompt" "$(sed -n 2p <<<"$out")" "prompt: hello"
+check "passes a copy, not the jail's file" "$(head -1 <<<"$out" | grep -c "$prompts")" 0
+check "hands off with a copy" "$(call s handoff "$HOME/code/r" "$prompts/t1.md" | sed -n 2p)" "prompt: hello"
+check "refuses a prompt outside prompts" "$(call s start "$HOME/code/r" t1 "$root/outside" | head -1)" \
+  "broker: prompt files live in $prompts/"
+check "refuses a symlinked prompt" "$(call s start "$HOME/code/r" t1 "$prompts/link.md" | head -1)" \
+  "broker: cannot open $prompts/link.md: Too many levels of symbolic links"
+check "refuses a FIFO without hanging" "$(timeout 10 "$root/bin/broker" call "$root/sock" s start "$HOME/code/r" t1 "$prompts/fifo.md" 2>&1 | head -1)" \
+  "broker: prompt files live in $prompts/"
+check "refuses a relative prompt" "$(call s start "$HOME/code/r" t1 t1.md | head -1)" \
+  "broker: pass the prompt file as an absolute path under $prompts/"
+check "child forwards to the broker" "$(ORCHESTRATOR_BROKER="$root/sock" "$scripts/child" s link r 2>&1)" "child s link r"
+kill "$server"
+wait "$server" 2>/dev/null || true
+server=""
+check "the spool goes with the broker" "$(find "$root" -maxdepth 1 -name 'broker-spool.*' | wc -l)" 0
+
+[ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
+echo "all passed"
