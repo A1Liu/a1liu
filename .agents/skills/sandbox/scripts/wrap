@@ -68,19 +68,24 @@ onboard() {
 }
 
 child() {
-  local repo worktree config cache="$HOME/.cache/claude-children" common gitdir back real name
+  local repo worktree config cache common gitdir back real name
   repo=$(realpath -e "$1") worktree=$(realpath -e "$2") config=$(realpath -m "$3")
-  if ! common=$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
-    || ! gitdir=$(git -C "$worktree" rev-parse --absolute-git-dir); then
+  if ! common=$(timeout 5 git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
+    || ! gitdir=$(timeout 5 git -C "$worktree" rev-parse --absolute-git-dir); then
     echo "not a git worktree: $2" >&2
     exit 1
   fi
   common=$(realpath -e "$common") gitdir=$(realpath -e "$gitdir")
   [ "$common" = "$repo/.git" ] || { echo "$2 is not a worktree of $1" >&2; exit 1; }
-  [[ "$gitdir" =~ ^"$common/worktrees/"[^/]+$ ]] || { echo "not a linked worktree: $2" >&2; exit 1; }
-  back=$(realpath -m "$(head -c 4096 "$gitdir/gitdir" 2>/dev/null)")
+  [ "$gitdir" = "$common/worktrees/$(basename "$worktree")" ] \
+    || { echo "not the linked worktree $common/worktrees/$(basename "$worktree"): $2" >&2; exit 1; }
+  back=$(timeout 5 head -c 4096 "$gitdir/gitdir" 2>/dev/null) || back=""
+  back=$(realpath -m -- "${back:-/}")
   [ "$back" = "$worktree/.git" ] || { echo "$gitdir belongs to another worktree than $2" >&2; exit 1; }
   shift 3
+  cache=${config#"$HOME/.local/share/claude-children/"}
+  [ "$cache" != "$config" ] || cache=$(basename "$config")
+  cache="$HOME/.cache/claude-children/$cache"
   [ "${1:-}" != -- ] || shift
   [ $# -ge 1 ] || usage
   real=$(readlink -f "$(command -v "$1")") || { echo "no command $1" >&2; exit 1; }
@@ -89,7 +94,7 @@ child() {
   chmod 700 "$HOME/.local/share/claude-children"
   for path in "$HOME/.claude" "$HOME/.claude.json" "$HOME/.local/share/claude" \
     "$HOME/.local/share/claude-children" "$HOME/.local/share/orchestrator" "/run/user/$uid" /run/dbus \
-    "$HOME/code"; do
+    "$HOME/code" "$HOME/.cache/claude-children"; do
     hide "$path"
   done
   bind --ro-bind "$real"
@@ -111,8 +116,8 @@ child() {
 
   bind --bind "$worktree"
   bind --bind "$common"
-  mkdir -p "$common/hooks" "$common/info"
-  for name in config hooks info worktrees; do
+  mkdir -p "$common/hooks" "$common/info" "$common/modules"
+  for name in config HEAD hooks info modules worktrees; do
     bind --ro-bind "$common/$name"
   done
   bind --bind "$gitdir"

@@ -6,15 +6,15 @@ description: Run a whole Claude session in bubblewrap, limited to one git worktr
 # Sandbox
 
 `scripts/wrap child` runs a command, such as `claude`, in bubblewrap for one
-linked worktree of one repo. It refuses a worktree whose git metadata leads
-to another repo or another worktree. `scripts/` is this skill's `scripts/`, at
+linked worktree of one repo. `scripts/` is this skill's `scripts/`, at
 `.agents/skills/sandbox/scripts/` in this repo. Run `scripts/wrap` for its
 usage. Inside:
 
 - The command writes only the worktree, the repo's git store, the config dir
-  and `~/.cache/claude-children`. In the git store, `config`, `hooks`, `info`
-  and the other worktrees stay read-only, so `git push -u` and branch
-  tracking fail: push with `git push origin <branch>`.
+  and its own cache under `~/.cache/claude-children`. In the git store,
+  `config`, `HEAD`, `hooks`, `info`, `modules` and the other worktrees stay
+  read-only, so `git push -u`, branch tracking and new submodules fail: push
+  with `git push origin <branch>`.
 - `CLAUDE_CONFIG_DIR` is the config dir. It sees the user's `CLAUDE.md`,
   `settings.json`, `hooks`, `skills` and `agents` read-only, and keeps its own
   sessions and transcripts.
@@ -31,12 +31,11 @@ usage. Inside:
   `.claude.json`, and nothing else from the user's. The theme comes
   from `settings.json`.
 - Hidden: `~/code` except the worktree and the repo's git store, so other
-  repos and the main checkout's files are out of sight. `~/.claude` except
-  its `hooks`, `~/.claude.json`,
-  `~/.local/share/claude` except the command itself, the other children's
-  config dirs, `~/.local/share/orchestrator`, `/run/user/<uid>` and the
-  system bus. `/tmp` is empty and private, so no tmux or other socket there
-  is reachable.
+  repos and the main checkout's files are out of sight. Also hidden: the
+  other children's caches and config dirs, `~/.claude` except its `hooks`,
+  `~/.claude.json`, `~/.local/share/claude` except the command itself,
+  `~/.local/share/orchestrator`, `/run/user/<uid>` and the system bus. `/tmp`
+  is empty and private, so no tmux or other socket there is reachable.
 - It has its own process, IPC and user namespaces, so it cannot see or signal
   the user's processes. It shares the network.
 

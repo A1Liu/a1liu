@@ -107,17 +107,17 @@ session_url() {
   local file id bridge started transcript
   file=$(session_file "$1")
   [ -n "$file" ] || return 0
-  id=$(jq -r '.sessionId // empty' "$file")
-  bridge=$(jq -r '.bridgeSessionId // empty' "$file")
-  started=$(jq -r '.startedAt // 0' "$file")
+  id=$(timeout 5 jq -r '.sessionId // empty' "$file") || return 0
+  bridge=$(timeout 5 jq -r '.bridgeSessionId // empty' "$file") || return 0
+  started=$(timeout 5 jq -r '.startedAt // 0' "$file") || return 0
   if [[ "$bridge" =~ ^session_[A-Za-z0-9]+$ ]]; then
     echo "https://claude.ai/code/$bridge"
     return
   fi
   [[ "$id" =~ ^[0-9a-f-]+$ ]] || return 0
   transcript=$(find "$(claude_home "$1")/projects" -maxdepth 2 -name "$id.jsonl" -print -quit)
-  [ -z "$transcript" ] || jq -r --argjson started "$started" '
-      select(.subtype == "bridge_status" and ((.timestamp // "") | sub("\\.[0-9]+Z$"; "Z") | try (fromdate * 1000) catch 0) >= $started)
+  [ -z "$transcript" ] || STARTED=$started timeout 5 jq -r '
+      select(.subtype == "bridge_status" and ((.timestamp // "") | sub("\\.[0-9]+Z$"; "Z") | try (fromdate * 1000) catch 0) >= (env.STARTED | tonumber))
       | .url // empty' "$transcript" \
     | grep -E '^https://claude\.ai/code/session_[A-Za-z0-9]+$' | tail -1 || true
 }
@@ -229,13 +229,13 @@ live() {
 }
 
 of_repo() {
-  [ -d "$1" ] && [ "$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$dir/.git" ]
+  [ -d "$1" ] && [ "$(timeout 5 git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$dir/.git" ]
 }
 
 session_dir() {
   local transcript
   transcript=$(find "$HOME/.claude/projects" "$(jail_dir)/projects" -maxdepth 2 -name "$1.jsonl" -print -quit 2>/dev/null)
-  [ -z "$transcript" ] || jq -Rrn 'first(inputs | fromjson? | .cwd // empty)' "$transcript" 2>/dev/null || true
+  [ -z "$transcript" ] || timeout 5 jq -Rrn 'first(inputs | fromjson? | .cwd // empty)' "$transcript" 2>/dev/null || true
 }
 
 has_transcript() {
@@ -267,7 +267,7 @@ launch() {
 }
 
 start() {
-  local id run="$dir" branch="$1" prompt="$2" jail
+  local id run="$dir" branch="$1" prompt="$2" jail changes
   [ -r "$prompt" ] || { echo "no prompt file $prompt" >&2; exit 1; }
   admit
   absent
@@ -282,12 +282,15 @@ start() {
       git -C "$dir" -c core.hooksPath=/dev/null worktree add -q --no-track "$run" -b "$branch" origin/main
     else
       of_repo "$run" || { echo "$run is not a worktree of $dir" >&2; exit 1; }
-      [ -z "$(git -C "$run" status --porcelain)" ] \
+      changes=$(timeout 10 git -C "$run" -c core.fsmonitor=false status --porcelain --ignore-submodules=all) \
+        || { echo "cannot read the status of worktree $run" >&2; exit 1; }
+      [ -z "$changes" ] \
         || { echo "worktree $run has uncommitted changes: commit or drop them first" >&2; exit 1; }
       if has_branch "$branch"; then
-        git -C "$run" -c core.hooksPath=/dev/null switch -q "$branch"
+        timeout 30 git -C "$run" -c core.hooksPath=/dev/null -c core.fsmonitor=false switch -q "$branch"
       else
-        git -C "$run" -c core.hooksPath=/dev/null switch -q --no-track -c "$branch" origin/main
+        timeout 30 git -C "$run" -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+          switch -q --no-track -c "$branch" origin/main
       fi
     fi
   fi
@@ -308,7 +311,7 @@ handoff() {
   [ "$(tmux display-message -p -t "$(target "$name")" '#{bracket_paste_flag}')" = 1 ] \
     || { echo "window $name does not take a pasted prompt yet: try again later" >&2; exit 1; }
   file=$(session_file "$name")
-  [ -n "$file" ] && id=$(jq -r '.sessionId // empty' "$file") && [[ "$id" =~ ^[0-9a-f-]+$ ]] \
+  [ -n "$file" ] && id=$(timeout 5 jq -r '.sessionId // empty' "$file") && [[ "$id" =~ ^[0-9a-f-]+$ ]] \
     || { echo "no session id for window $name" >&2; exit 1; }
   printf '%s' "$(<"$1")" | tmux load-buffer -b "$buffer" -
   tmux paste-buffer -d -p -b "$buffer" -t "$(target "$name")"
