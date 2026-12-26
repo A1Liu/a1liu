@@ -24,6 +24,10 @@ usage. Inside:
   token: if no session outside the sandbox refreshes that in time, the child
   fails to authenticate until one does. After `/login` in the child, it keeps
   its own login, and `wrap` leaves that alone.
+- First run: before each start, `wrap` copies the user's onboarding state and
+  the Remote Control and auto mode notices they already saw into the config
+  dir's `.claude.json`, and nothing else from the user's. The theme comes
+  from `settings.json`.
 - Hidden: `~/.claude` except its `hooks`, `~/.claude.json`,
   `~/.local/share/claude` except the command itself, the other children's
   config dirs, `~/.local/share/orchestrator`, `/run/user/<uid>` and the

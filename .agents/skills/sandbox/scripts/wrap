@@ -50,6 +50,24 @@ seed() {
   fi
 }
 
+onboard() {
+  local target="$1/.claude.json" base=/dev/null copy
+  [ -f "$HOME/.claude.json" ] || return 0
+  if [ -f "$target" ] && [ ! -L "$target" ]; then
+    base=$target
+  elif [ -e "$target" ] && [ ! -L "$target" ]; then
+    return 0
+  fi
+  copy=$(mktemp "$1/.claude.json.XXXXXX") || return 0
+  if jq -s '(.[1] | if type == "object" then . else {} end)
+      + (.[0] | {hasCompletedOnboarding, lastOnboardingVersion, hasSeenAutoModeEntryWarning, remoteDialogSeen}
+        | with_entries(select(.value != null)))' "$HOME/.claude.json" "$base" >"$copy" 2>/dev/null; then
+    mv -fT "$copy" "$target" || rm -f "$copy"
+  else
+    rm -f "$copy"
+  fi
+}
+
 child() {
   local worktree config cache="$HOME/.cache/claude-children" common gitdir real name
   worktree=$(realpath -e "$1") config=$(realpath -m "$2")
@@ -96,6 +114,7 @@ child() {
   bind --bind "$gitdir"
 
   seed "$config"
+  onboard "$config"
   (
     trap '' INT QUIT TSTP
     trap 'kill "$nap" 2>/dev/null; exit 0' TERM
