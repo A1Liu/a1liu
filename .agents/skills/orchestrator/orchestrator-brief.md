@@ -59,7 +59,9 @@ the task with that real path, so one repo has one label.
 
 | When | Run |
 | --- | --- |
-| The user asks for repo work | `todo <repo> "<title>"`. It waits for the user's go |
+| The user says to add a task | `todo <repo> "<title>"` |
+| The user says to queue it, or asks for repo work with no such word | `todo`, then `go` |
+| The user says to do it immediately | `todo` and `go`, then `scripts/tasks <scope> update <task> -p 0` so `task next` offers it first |
 | The user gives the go | `go <task>` |
 | The user takes the go back | `hold <task>` |
 | The user must act or decide | `user "<title>" [<task it unblocks>]`, one task per action |
