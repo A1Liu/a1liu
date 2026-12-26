@@ -201,8 +201,10 @@ default.
   they fix it, start the task again. `start` reuses the worktree and branch,
   and records a new session.
 - Your own session runs sandboxed only when the user sets kv
-  `orchestrator-sandbox on` and resumes you. Then `scripts/child` reaches
-  tmux through a broker that runs it on the host for your scope only, and
+  `orchestrator-sandbox on` and starts a new orchestrator: a session cannot
+  move into or out of the sandbox. Then `scripts/child` reaches tmux through
+  a broker that runs it on the host for your scope only, with the scope's
+  settings as they were when you started, and only while `sandbox` is on.
   `SendMessage` reaches no session: report to the user in this session, and
   read children's progress from their PRs and task state. kv
   `orchestrator-tokens` lists the `*_ACCESS_TOKEN` variables you get,

@@ -10,10 +10,12 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 
 USAGE = """usage: broker serve <scope> <socket>
        broker call <socket> <scope> <child arguments>..."""
 LIMIT = 1 << 20
+WORKERS = 4
 SCOPE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 
 
@@ -63,7 +65,7 @@ def prompt_copy(path, prompts, spool):
     return name
 
 
-def checked(args, scope, prompts, spool):
+def checked(args, scope, prompts, spool, pinned):
     if len(args) < 3 or args[0] != scope:
         raise Refused(f"this orchestrator owns only scope {scope}")
     command, target = args[1], args[2]
@@ -72,6 +74,8 @@ def checked(args, scope, prompts, spool):
         raise Refused(f"the broker does not run child {command}")
     if target == "orchestrator" and command != "link":
         raise Refused("only the user's session starts, resumes or stops the orchestrator")
+    if command in ("start", "handoff", "resume") and pinned.get("sandbox") != "on":
+        raise Refused("children of a sandboxed orchestrator run sandboxed: ask the user to set kv sandbox on, then resume you")
     count, prompt = shapes[command]
     if len(args) != count and not (command == "resume" and len(args) == 4):
         raise Refused(f"wrong number of arguments for child {command}")
@@ -85,28 +89,61 @@ def serve(scope, path):
     root = os.path.realpath(os.path.expanduser(f"~/.local/share/orchestrator/{scope}"))
     prompts = root + "/prompts/"
     spool = tempfile.mkdtemp(prefix="broker-spool.", dir=os.path.dirname(path))
+    listed = subprocess.run([os.path.join(here, "tasks"), scope, "kv", "list", "--json"], capture_output=True, stdin=subprocess.DEVNULL)
+    if listed.returncode != 0:
+        sys.exit(f"cannot read the settings of scope {scope}: {listed.stderr.decode(errors='replace').strip()}")
+    pinned = json.loads(listed.stdout)
+    snapshot = os.path.join(spool, "settings.json")
+    with open(snapshot, "w") as out:
+        json.dump(pinned, out)
     env = {k: v for k, v in os.environ.items() if k != "ORCHESTRATOR_BROKER"}
+    env["CHILD_PINNED"] = snapshot
+    slots = threading.BoundedSemaphore(WORKERS)
 
     class Handler(socketserver.BaseRequestHandler):
         def handle(self):
-            data = receive(self.request)
+            if not slots.acquire(blocking=False):
+                self.reply({"stdout": "", "stderr": f"broker: {WORKERS} requests already running: try again later\n", "code": 1})
+                return
             try:
+                self.run()
+            finally:
+                slots.release()
+
+        def reply(self, body):
+            try:
+                self.request.sendall(json.dumps(body).encode())
+            except OSError:
+                pass
+
+        def run(self):
+            copy = None
+            self.request.settimeout(30)
+            try:
+                data = receive(self.request)
                 if data is None:
                     raise Refused(f"request over {LIMIT} bytes")
                 args = [a.decode("utf-8", "surrogateescape") for a in data.split(b"\0")]
                 if args and args[-1] == "":
                     args.pop()
-                args = checked(args, scope, prompts, spool)
+                given = list(args)
+                args = checked(args, scope, prompts, spool, pinned)
+                copy = next((a for a, b in zip(args, given) if a != b), None)
                 done = subprocess.run(
                     [os.path.join(here, "child"), *args], env=env, stdin=subprocess.DEVNULL,
                     capture_output=True, timeout=900,
                 )
-                reply = {"stdout": done.stdout.decode(errors="replace"), "stderr": done.stderr.decode(errors="replace"), "code": done.returncode}
+                body = {"stdout": done.stdout.decode(errors="replace"), "stderr": done.stderr.decode(errors="replace"), "code": done.returncode}
             except Refused as error:
-                reply = {"stdout": "", "stderr": f"broker: {error}\n", "code": 1}
+                body = {"stdout": "", "stderr": f"broker: {error}\n", "code": 1}
             except subprocess.TimeoutExpired:
-                reply = {"stdout": "", "stderr": "broker: child took over 900 seconds\n", "code": 1}
-            self.request.sendall(json.dumps(reply).encode())
+                body = {"stdout": "", "stderr": "broker: child took over 900 seconds\n", "code": 1}
+            except OSError:
+                return
+            finally:
+                if copy is not None:
+                    os.unlink(copy)
+            self.reply(body)
 
     ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))

@@ -247,7 +247,7 @@ child() {
 }
 
 orchestrator() {
-  local scope="$1" checkout store triggers repo name
+  local scope="$1" checkout store triggers repo name redacted
   [[ "$scope" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] || { echo "bad scope: $scope" >&2; exit 1; }
   store="$HOME/.local/share/orchestrator/$scope" triggers="$HOME/.local/share/orchestrator/.triggers"
   [ -d "$store/.beads" ] || { echo "no scope $scope" >&2; exit 1; }
@@ -266,11 +266,22 @@ orchestrator() {
   done
 
   bind --bind "$store"
+  for name in hooks config.yaml metadata.json; do
+    [ ! -L "$store/.beads/$name" ] || { echo "$store/.beads/$name is a symlink: replace it with a file" >&2; exit 1; }
+  done
+  mkdir -p "$store/.beads/hooks"
+  for name in hooks config.yaml metadata.json; do
+    [ ! -e "$store/.beads/$name" ] || bind --ro-bind "$store/.beads/$name"
+  done
   mkdir -p "$triggers/$scope"
   bind --ro-bind "$triggers"
   bind --bind "$triggers/$scope"
   while IFS= read -r repo; do
     bind --ro-bind "$repo"
+    grep -qsiE '://[^/[:space:]]+@|extraheader|password|token' "$repo/config" || continue
+    redacted=$(mktemp "$run_dir/gitconfig.XXXXXX")
+    sed -E 's#://[^/[:space:]]+@#://#g; /extraheader|password|token/Id' "$repo/config" >"$redacted"
+    args+=(--ro-bind "$redacted" "$repo/config")
   done < <(find "$HOME/code" -maxdepth 4 \( -name node_modules -o -name '*-worktrees' \) -prune \
     -o -name .git -type d -print -prune 2>/dev/null)
   bind --ro-bind "$checkout"

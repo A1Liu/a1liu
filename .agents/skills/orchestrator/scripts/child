@@ -16,7 +16,7 @@ EOF
   exit 2
 }
 
-[ -z "${ORCHESTRATOR_BROKER:-}" ] || exec "$(dirname "$0")/broker" call "$ORCHESTRATOR_BROKER" "$@"
+[ -z "${ORCHESTRATOR_BROKER:-}" ] || [ $# -eq 0 ] || exec "$(dirname "$0")/broker" call "$ORCHESTRATOR_BROKER" "$@"
 [[ "${1:-}" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] || usage
 [ -d "$HOME/.local/share/orchestrator/$1/.beads" ] || { echo "no scope $1: see scope list, or scope new $1" >&2; exit 1; }
 scope="$1"
@@ -177,6 +177,10 @@ running_children() {
 
 setting() {
   local value
+  if [ -n "${CHILD_PINNED:-}" ]; then
+    jq -er --arg key "$1" '.[$key] // "" | tostring' "$CHILD_PINNED" || { echo "cannot read $1 from $CHILD_PINNED" >&2; exit 1; }
+    return
+  fi
   if ! value=$("$here/tasks" "$scope" kv get "$1" 2>&1); then
     [ "$value" = "$1 (not set)" ] && return 0
     echo "cannot read $1: $value" >&2
@@ -251,8 +255,11 @@ admit() {
     memory=$(cap child-memory-mb 900)
     tasks=$(cap child-tasks 512)
     hosts=$(allowed_hosts)
-    [ -z "$(sandbox)" ] || token=$(token_var)
-  elif [ -n "$(sandbox)" ]; then
+  fi
+  jail=$(sandbox) || exit 1
+  if [ -n "$jail" ] && [ "$name" != "$orchestrator" ]; then
+    token=$(token_var)
+  elif [ -n "$jail" ]; then
     token=$(orchestrator_tokens)
   fi
   "$here/admit" ${memory:+"$memory"} >/dev/null
@@ -349,11 +356,10 @@ launch() {
 }
 
 start() {
-  local id run="$dir" branch="$1" prompt="$2" jail changes
+  local id run="$dir" branch="$1" prompt="$2" changes
   [ -r "$prompt" ] || { echo "no prompt file $prompt" >&2; exit 1; }
   admit
   absent
-  jail=$(sandbox)
   if [ "$name" != "$orchestrator" ]; then
     [[ "$branch" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad task id: $branch" >&2; exit 1; }
     run=$(worktree)
@@ -405,15 +411,14 @@ handoff() {
 }
 
 resume() {
-  local run="$dir" id="${1:-}" from jail
+  local run="$dir" id="${1:-}" from
   if [ -z "$id" ]; then
     id=$("$here/tasks" "$scope" kv get "$key" 2>/dev/null) || id=""
     [ -n "$id" ] || { echo "no session recorded for $who: pass its id" >&2; exit 1; }
   fi
-  [[ "$id" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $id" >&2; exit 1; }
+  [[ "$id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || { echo "bad session id: $id" >&2; exit 1; }
   admit
   absent
-  jail=$(sandbox)
   ! live "$id" "$jail" || { echo "session $id is still running in another window: stop that window first" >&2; exit 1; }
   if [ -n "$jail" ] && [ "$name" != "$orchestrator" ]; then
     run=$(worktree)

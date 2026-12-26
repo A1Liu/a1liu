@@ -84,11 +84,13 @@ Each of these is its own change:
 environment, login and network rules above. In place of a worktree it gets:
 
 - Writable: the scope's store and prompts,
-  `~/.local/share/orchestrator/<scope>/`, and its trigger records,
+  `~/.local/share/orchestrator/<scope>/`, except the store's `.beads/hooks`,
+  `config.yaml` and `metadata.json`, and its trigger records,
   `~/.local/share/orchestrator/.triggers/<scope>/`.
-- Read-only: the checkout it runs from, the other scopes' trigger records, and
-  the git store of each repo under `~/code`, but not their working trees, so
-  files such as `.env` stay out. Other scopes' stores and the worktrees are
+- Read-only: the whole checkout it runs from, untracked files included, the
+  other scopes' trigger records, and the git store of each repo under
+  `~/code`, but not their working trees. A git config with credentials in a
+  URL or a header shows redacted. Other scopes' stores and the worktrees are
   hidden.
 - Tokens: each variable in `SANDBOX_TOKEN_VARS`, by name, and the first as
   `GH_TOKEN`.

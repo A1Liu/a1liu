@@ -19,8 +19,10 @@ case "$action" in
     ;;
   owner)
     for file in "$dir"/*/"$id"; do
-      [ -f "$file" ] || continue
-      echo "$(basename "$(dirname "$file")") $(<"$file")"
+      [ -f "$file" ] && [ ! -L "$file" ] && [ ! -L "$(dirname "$file")" ] || continue
+      value=$(head -c 16 "$file")
+      [ "$value" = mine ] || [ "$value" = reported ] || continue
+      echo "$(basename "$(dirname "$file")") $value"
       exit 0
     done
     exit 1
