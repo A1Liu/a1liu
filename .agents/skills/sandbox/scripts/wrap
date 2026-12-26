@@ -33,9 +33,11 @@ bind() {
 child() {
   local worktree config cache="$HOME/.cache/claude-children" common gitdir real name
   worktree=$(realpath -e "$1") config=$(realpath -m "$2")
-  common=$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
-    && gitdir=$(git -C "$worktree" rev-parse --absolute-git-dir) \
-    || { echo "not a git worktree: $1" >&2; exit 1; }
+  if ! common=$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
+    || ! gitdir=$(git -C "$worktree" rev-parse --absolute-git-dir); then
+    echo "not a git worktree: $1" >&2
+    exit 1
+  fi
   [[ "$gitdir" = "$common/worktrees/"* ]] || { echo "not a linked worktree: $1" >&2; exit 1; }
   shift 2
   [ "${1:-}" != -- ] || shift
@@ -55,7 +57,10 @@ child() {
   for name in CLAUDE.md settings.json hooks skills agents; do
     [ -e "$HOME/.claude/$name" ] || continue
     [ ! -L "$config/$name" ] || rm "$config/$name"
-    [ -e "$config/$name" ] || { [ -d "$HOME/.claude/$name" ] && mkdir "$config/$name" || touch "$config/$name"; }
+    if [ -e "$config/$name" ]; then :
+    elif [ -d "$HOME/.claude/$name" ]; then mkdir "$config/$name"
+    else touch "$config/$name"
+    fi
     args+=(--ro-bind "$(readlink -f "$HOME/.claude/$name")" "$config/$name")
   done
   bind --bind "$cache"
@@ -72,6 +77,9 @@ child() {
     --unsetenv TMUX --unsetenv TMUX_PANE --unsetenv SSH_AUTH_SOCK --unsetenv DBUS_SESSION_BUS_ADDRESS \
     --setenv XDG_RUNTIME_DIR "/run/user/$uid" \
     --setenv CLAUDE_CONFIG_DIR "$config" \
+    --setenv XDG_CACHE_HOME "$cache" \
+    --setenv npm_config_cache "$cache/npm" \
+    --setenv npm_config_store_dir "$cache/pnpm-store" \
     --setenv DISABLE_AUTOUPDATER 1 \
     -- "$@"
 }

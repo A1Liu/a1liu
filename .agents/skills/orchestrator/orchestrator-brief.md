@@ -172,25 +172,20 @@ default.
 
 - On: `scripts/tasks <scope> kv set sandbox on`. Off:
   `scripts/tasks <scope> kv clear sandbox`.
-- While it is on, `scripts/child` starts and resumes each child with the
-  `child` preset of the sandbox skill (`.agents/skills/sandbox/`). The child
-  writes only its worktree, the repo's git store and caches. It cannot see
-  Claude's own state, tmux, the user's bus or `~/.local/share/orchestrator`,
-  and it reaches only the preset's hosts.
-- Full: `scripts/tasks <scope> kv set sandbox full` also runs the whole
-  `claude` process in bubblewrap, through the sandbox skill's `wrap`. Each
-  repo's child gets its own Claude config under
+- While it is on, `scripts/child` runs each child's whole `claude` process
+  through the sandbox skill's `wrap` (`.agents/skills/sandbox/`). Each repo's
+  child gets its own Claude config under
   `~/.local/share/claude-children/<scope>/`, so it starts logged out: the
   user logs in once per repo with `/login` in its window.
-- A running child keeps the settings it started with, also for tasks handed
-  to it. Stop and resume it to change them.
+- A child's session keeps the sandbox mode it started in, also for tasks
+  handed to it.
 - If `scripts/child` refuses over the sandbox, tell the user and leave the
   task queued.
 - If Claude exits at once in a new sandboxed child, its sandbox could not
   start, and its recorded session never ran: don't resume it. Tell the user,
   `task park` the task, then `scripts/child <scope> stop ~/code/<repo>`. Once
-  they fix it, start the task again. `start` reuses the worktree and branch, and records a new
-  session.
+  they fix it, start the task again. `start` reuses the worktree and branch,
+  and records a new session.
 - Your own session is never sandboxed yet.
 
 ## The user's task list

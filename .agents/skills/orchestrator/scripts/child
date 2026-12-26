@@ -94,7 +94,7 @@ session_file() {
   local child home
   home=$(claude_home "$1")
   if [ "$home" != "$HOME/.claude" ]; then
-    ls -t "$home"/sessions/*.json 2>/dev/null | head -1
+    find "$home/sessions" -maxdepth 1 -name '*.json' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-
     return
   fi
   for child in $(ps -o pid= --ppid "$(tmux display-message -p -t "$(target "$1")" '#{pane_pid}')"); do
@@ -156,7 +156,6 @@ if [ "$CHILD_MODE" = resume ]; then
 else
   set -- --session-id "$CHILD_ID" "$(cat "$CHILD_PROMPT")"
 fi
-[ -z "$CHILD_SETTINGS" ] || set -- --settings "$CHILD_SETTINGS" "$@"
 claude=("$HOME/.local/bin/claude")
 [ -z "$CHILD_JAIL" ] || claude=("$CHILD_WRAP" child "$PWD" "$CHILD_JAIL" -- "${claude[@]}")
 "${claude[@]}" --remote-control "$CHILD_NAME" --permission-mode auto "$@"
@@ -228,38 +227,28 @@ sandbox() {
     echo "cannot read the sandbox setting: $value" >&2
     exit 1
   fi
-  [ "$value" = on ] || [ "$value" = full ] \
-    || { echo "the sandbox setting is $value: set it to on or full, or clear it" >&2; exit 1; }
-  echo "$value"
-}
-
-sandbox_settings() {
-  [ -n "$1" ] || return 0
-  "$here/../../sandbox/scripts/preset" child "$2" --hide "$HOME/.local/share/orchestrator" | jq -c .
+  [ "$value" = on ] || { echo "the sandbox setting is $value: set it to on, or clear it" >&2; exit 1; }
+  echo "$jails/$name"
 }
 
 launch() {
-  local mode="$1" run="$2" id="$3" prompt="${4:-}" settings="${5:-}" jail=""
-  if [ "${6:-}" = full ]; then
-    jail="$jails/$name"
-    rm -f "$jail"/sessions/*.json
-  fi
+  local mode="$1" run="$2" id="$3" prompt="${4:-}" jail="${5:-}"
+  [ -z "$jail" ] || rm -f "$jail"/sessions/*.json
   tmux has-session -t "=$tmux_session" 2>/dev/null || tmux new-session -d -s "$tmux_session" 9>&-
   tmux new-window -d -t "$tmux_session:" -n "$name" -c "$run" \
     -e "CHILD_MODE=$mode" -e "CHILD_NAME=$label" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
-    -e "CHILD_SETTINGS=$settings" -e "CHILD_JAIL=$jail" -e "CHILD_WRAP=$here/../../sandbox/scripts/wrap" \
+    -e "CHILD_JAIL=$jail" -e "CHILD_WRAP=$here/../../sandbox/scripts/wrap" \
     zsh -ic "$run_claude" 9>&-
   [ -z "$jail" ] || tmux set-option -w -t "$(target "$name")" @claude_home "$jail"
   link "$name"
 }
 
 start() {
-  local id run="$dir" branch="$1" prompt="$2" settings mode
+  local id run="$dir" branch="$1" prompt="$2" jail
   [ -r "$prompt" ] || { echo "no prompt file $prompt" >&2; exit 1; }
   admit
   absent
-  mode=$(sandbox)
-  settings=$(sandbox_settings "$mode" "$dir")
+  jail=$(sandbox)
   if [ "$name" != "$orchestrator" ]; then
     [[ "$branch" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad task id: $branch" >&2; exit 1; }
     run=$(worktree)
@@ -282,7 +271,7 @@ start() {
   id=$(cat /proc/sys/kernel/random/uuid)
   echo "id: $id"
   record "$id"
-  launch start "$run" "$id" "$(realpath "$prompt")" "$settings" "$mode"
+  launch start "$run" "$id" "$(realpath "$prompt")" "$jail"
 }
 
 handoff() {
@@ -308,7 +297,7 @@ handoff() {
 }
 
 resume() {
-  local run="$dir" id="${1:-}" from settings mode
+  local run="$dir" id="${1:-}" from jail
   if [ -z "$id" ]; then
     id=$("$here/tasks" "$scope" kv get "$key" 2>/dev/null) || id=""
     [ -n "$id" ] || { echo "no session recorded for $who: pass its id" >&2; exit 1; }
@@ -322,17 +311,16 @@ resume() {
     if [ -n "$from" ] && of_repo "$from"; then run=$from; else run=$(worktree); fi
     [ -d "$run" ] || { echo "no worktree $run" >&2; exit 1; }
   fi
-  mode=$(sandbox)
-  if [ "$mode" = full ] && has_transcript "$HOME/.claude/projects" "$id"; then
-    echo "session $id ran outside the full sandbox: resume it with the sandbox setting on or clear" >&2
+  jail=$(sandbox)
+  if [ -n "$jail" ] && has_transcript "$HOME/.claude/projects" "$id"; then
+    echo "session $id ran outside the sandbox: clear the sandbox setting to resume it" >&2
     exit 1
-  elif [ "$mode" != full ] && has_transcript "$jails/$name/projects" "$id"; then
-    echo "session $id ran in the full sandbox: resume it with the sandbox setting full" >&2
+  elif [ -z "$jail" ] && has_transcript "$jails/$name/projects" "$id"; then
+    echo "session $id ran in the sandbox: set the sandbox setting to on to resume it" >&2
     exit 1
   fi
-  settings=$(sandbox_settings "$mode" "$run")
   record "$id"
-  launch resume "$run" "$id" "" "$settings" "$mode"
+  launch resume "$run" "$id" "" "$jail"
 }
 
 trust() {
