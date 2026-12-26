@@ -2,8 +2,15 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-if [ ! "$here/node_modules" -nt "$here/bun.lock" ]; then
-  bun install --cwd "$here" --production --frozen-lockfile --prefer-offline --silent >&2
-  touch "$here/node_modules"
+installed="$here/node_modules/.installed"
+if [ ! "$installed" -nt "$here/bun.lock" ]; then
+  mkdir -p "$here/node_modules"
+  (
+    flock 9
+    if [ ! "$installed" -nt "$here/bun.lock" ]; then
+      bun install --cwd "$here" --production --frozen-lockfile --prefer-offline --no-progress --no-summary >&2
+      touch "$installed"
+    fi
+  ) 9>"$here/node_modules/.install.lock"
 fi
 exec bun --prefer-offline "$here/task.ts" "$@"

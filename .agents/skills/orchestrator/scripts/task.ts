@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { groupBy, keyBy, sortBy, uniq } from "es-toolkit";
+import { sortBy, uniq } from "es-toolkit";
 import { z } from "zod";
 
 export const labels = {
@@ -45,8 +45,8 @@ export type Blocked = z.output<typeof blockedSchema>;
 const prSchema = z.object({
   state: z.string(),
   merged_at: z.string().nullish(),
-  draft: z.boolean().nullish(),
-  number: z.number(),
+  draft: z.unknown().transform((d) => (typeof d === "boolean" ? d : null)),
+  number: z.union([z.number(), z.string()]),
 });
 
 export type Category =
@@ -141,11 +141,9 @@ export function next(all: Task[], blocked: Blocked[]): string[] {
       repoOf(t) !== null &&
       !busy.has(repoOf(t))
   );
-  const byRepo = groupBy(ordered(ready), (t) => repoOf(t)!);
+  const byRepo = Map.groupBy(ordered(ready), (t) => repoOf(t)!);
   return ordered(
-    Object.keys(byRepo)
-      .sort()
-      .map((repo) => byRepo[repo][0])
+    [...byRepo.keys()].sort().map((repo) => byRepo.get(repo)![0])
   ).map((t) => `${t.id}\t${repoOf(t)}`);
 }
 
@@ -201,7 +199,7 @@ export function list(
 ): string {
   const blockers = blockersOf(blocked);
   const tasks = visible(all);
-  const byId = keyBy(all, (t) => t.id);
+  const byId = new Map(all.map((t) => [t.id, t]));
   const closed = (id: string) =>
     taskSchema.parse({
       id,
@@ -233,7 +231,7 @@ export function list(
       ...(by.length > 0
         ? [
             "blocked by " +
-              by.map((id) => ref(byId[id] ?? closed(id))).join(", "),
+              by.map((id) => ref(byId.get(id) ?? closed(id))).join(", "),
           ]
         : []),
       ...(blocks.length > 0 ? ["blocks " + blocks.map(ref).join(", ")] : []),
@@ -242,13 +240,13 @@ export function list(
         : []),
     ].join(", ");
   };
-  const groups = groupBy(tasks, (t) => category(t, blockers));
-  const count = (c: Category) => (groups[c] ?? []).length;
+  const groups = Map.groupBy(tasks, (t) => category(t, blockers));
+  const count = (c: Category) => (groups.get(c) ?? []).length;
   const summary = sections
     .map(([c, name]) => `- ${name}: ${count(c)}`)
     .join("\n");
   const body = sections.map(([c, name]) => {
-    const lines = ordered(groups[c] ?? []).map(line);
+    const lines = ordered(groups.get(c) ?? []).map(line);
     return `## ${name}\n\n${lines.length > 0 ? lines.join("\n") : "None."}\n`;
   });
   return [`## Summary\n\n${summary}\n`, ...body].join("\n");
@@ -320,7 +318,7 @@ export type PrState = {
   state: string;
   mergedAt: string;
   draft: boolean | null;
-  number: number;
+  number: number | string;
 };
 
 export type SyncAction =
@@ -526,8 +524,13 @@ function repoDir(repo: string): string | null {
   return result.code === 0 ? chomp(result.out) : null;
 }
 
-const isDir = (path: string) =>
-  statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
+function isDir(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
 
 function repoUrls(all: Task[]): Record<string, string> {
   const repos = uniq(all.map(repoOf).filter((r) => r !== null)).sort();

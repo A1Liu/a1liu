@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -573,6 +573,14 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
         }: PERSONAL_ACCESS_TOKEN is empty, or zsh -ic could not read it\n`
       );
     }
+  }, 60_000);
+
+  test("next skips a repo whose path is not a directory", () => {
+    writeFileSync(join(home, "code", "file"), "");
+    const id = cli("todo", "file/x", "Nowhere").out.trim();
+    cli("go", id);
+    expect(cli("next")).toMatchObject({ code: 0 });
+    cli("done", id);
   }, 60_000);
 
   test("refuses bad arguments with usage", () => {
