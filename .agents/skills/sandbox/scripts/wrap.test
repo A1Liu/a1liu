@@ -48,16 +48,20 @@ echo "store_config=$(t "touch $HOME/code/r/.git/config")"
 echo "store_hooks=$(t "touch $HOME/code/r/.git/hooks/x")"
 echo "store_modules=$(t "touch $HOME/code/r/.git/modules/x")"
 echo "own_cache=$(t "touch $XDG_CACHE_HOME/x")"
-echo "run=$(ls -A /run | tr '\n' ' ')"
+echo "run_sockets=$(find /run -type s | wc -l)"
+echo "run_files=$(find /run -type f | sort | tr '\n' ' ')"
 echo "run_user=$(ls -A /run/user | tr '\n' ' ')$(stat -c %a "$XDG_RUNTIME_DIR")"
 echo "resolv=$(t "test -r /etc/resolv.conf")"
 echo "other_cache=$(t "test -e $HOME/.cache/claude-children/s/other/f")"
 echo "pat=$PERSONAL_ACCESS_TOKEN gh=$GH_TOKEN github=${GITHUB_TOKEN:-} fn=$(env | grep -c '^BASH_FUNC' || true)"
 EOF
 )
+linked=$({ find /etc -maxdepth 3 -type l -exec readlink -f {} \; 2>/dev/null || true; } | while read -r f; do
+  [[ "$f" != /run/* ]] || [ ! -f "$f" ] || echo "$f"
+done | sort -u | tr '\n' ' ')
 out=$(export -f check; PERSONAL_ACCESS_TOKEN=P1 GITHUB_TOKEN=G1 jail /bin/sh -c "$probe")
 for want in ssh=no zshrc=no other_repo=no commit=yes store_config=no store_hooks=no store_modules=no \
-  own_cache=yes other_cache=no "run=user " "run_user=$(id -u) 700" resolv=yes "pat=P1 gh=P1 github= fn=0"; do
+  own_cache=yes other_cache=no run_sockets=0 "run_files=$linked" "run_user=$(id -u) 700" resolv=yes "pat=P1 gh=P1 github= fn=0"; do
   check "inside: ${want%%=*}" "$(grep -x "${want%%=*}=.*" <<<"$out" || true)" "$want"
 done
 
