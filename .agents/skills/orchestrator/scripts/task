@@ -270,7 +270,7 @@ case "$command" in
     ;;
   rework)
     need $# 1
-    tasks update "$1" --remove-label "$review_label" --remove-label "$deploy_label" >/dev/null
+    tasks update "$1" --remove-label "$review_label" --remove-label "$deploy_label" --remove-label "$parked_label" >/dev/null
     ;;
   done)
     need $# 1 2
