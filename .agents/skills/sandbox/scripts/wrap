@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: wrap child <worktree> <config dir> [--] <command> [<arg>]..." >&2
+  echo "usage: wrap child <repo> <worktree> <config dir> [--] <command> [<arg>]..." >&2
   exit 2
 }
 
@@ -68,15 +68,19 @@ onboard() {
 }
 
 child() {
-  local worktree config cache="$HOME/.cache/claude-children" common gitdir real name
-  worktree=$(realpath -e "$1") config=$(realpath -m "$2")
+  local repo worktree config cache="$HOME/.cache/claude-children" common gitdir back real name
+  repo=$(realpath -e "$1") worktree=$(realpath -e "$2") config=$(realpath -m "$3")
   if ! common=$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
     || ! gitdir=$(git -C "$worktree" rev-parse --absolute-git-dir); then
-    echo "not a git worktree: $1" >&2
+    echo "not a git worktree: $2" >&2
     exit 1
   fi
-  [[ "$gitdir" = "$common/worktrees/"* ]] || { echo "not a linked worktree: $1" >&2; exit 1; }
-  shift 2
+  common=$(realpath -e "$common") gitdir=$(realpath -e "$gitdir")
+  [ "$common" = "$repo/.git" ] || { echo "$2 is not a worktree of $1" >&2; exit 1; }
+  [[ "$gitdir" =~ ^"$common/worktrees/"[^/]+$ ]] || { echo "not a linked worktree: $2" >&2; exit 1; }
+  back=$(realpath -m "$(head -c 4096 "$gitdir/gitdir" 2>/dev/null)")
+  [ "$back" = "$worktree/.git" ] || { echo "$gitdir belongs to another worktree than $2" >&2; exit 1; }
+  shift 3
   [ "${1:-}" != -- ] || shift
   [ $# -ge 1 ] || usage
   real=$(readlink -f "$(command -v "$1")") || { echo "no command $1" >&2; exit 1; }
@@ -84,7 +88,8 @@ child() {
   mkdir -p "$HOME/.local/share/claude-children"
   chmod 700 "$HOME/.local/share/claude-children"
   for path in "$HOME/.claude" "$HOME/.claude.json" "$HOME/.local/share/claude" \
-    "$HOME/.local/share/claude-children" "$HOME/.local/share/orchestrator" "/run/user/$uid" /run/dbus; do
+    "$HOME/.local/share/claude-children" "$HOME/.local/share/orchestrator" "/run/user/$uid" /run/dbus \
+    "$HOME/code"; do
     hide "$path"
   done
   bind --ro-bind "$real"
@@ -140,6 +145,6 @@ child() {
 }
 
 case "${1:-}" in
-  child) [ $# -ge 4 ] || usage; shift; child "$@" ;;
+  child) [ $# -ge 5 ] || usage; shift; child "$@" ;;
   *) usage ;;
 esac

@@ -157,7 +157,7 @@ else
   set -- --session-id "$CHILD_ID" "$(cat "$CHILD_PROMPT")"
 fi
 claude=("$HOME/.local/bin/claude")
-[ -z "$CHILD_JAIL" ] || claude=("$CHILD_WRAP" child "$PWD" "$CHILD_JAIL" -- "${claude[@]}")
+[ -z "$CHILD_JAIL" ] || claude=("$CHILD_WRAP" child "$CHILD_REPO" "$PWD" "$CHILD_JAIL" -- "${claude[@]}")
 "${claude[@]}" --remote-control "$CHILD_NAME" --permission-mode auto "$@"
 exec zsh
 EOS
@@ -260,7 +260,7 @@ launch() {
   tmux has-session -t "=$tmux_session" 2>/dev/null || tmux new-session -d -s "$tmux_session" 9>&-
   tmux new-window -d -t "$tmux_session:" -n "$name" -c "$run" \
     -e "CHILD_MODE=$mode" -e "CHILD_NAME=$label" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
-    -e "CHILD_JAIL=$jail" -e "CHILD_WRAP=$here/../../sandbox/scripts/wrap" \
+    -e "CHILD_JAIL=$jail" -e "CHILD_REPO=$dir" -e "CHILD_WRAP=$here/../../sandbox/scripts/wrap" \
     zsh -ic "$run_claude" 9>&-
   [ -z "$jail" ] || tmux set-option -w -t "$(target "$name")" @claude_home "$jail"
   link "$name"
