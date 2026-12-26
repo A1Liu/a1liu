@@ -26,7 +26,7 @@ jobs:
 
       - name: Install bd
         run: |
-          nix profile install --inputs-from "$GITHUB_WORKSPACE" nixpkgs#beads
+          nix profile install --inputs-from "$GITHUB_WORKSPACE" nixpkgs#beads nixpkgs#zsh
           git config --global user.name CI
           git config --global user.email ci@example.invalid
 
