@@ -123,9 +123,7 @@ Give a task to its repo's child:
    comes off `origin/main` unless it already exists. When `~/code/<repo>` is
    a symlink, the worktree goes beside its real path. When it says `wait`,
    free a slot (below) if a running child's repo has no task in progress;
-   otherwise leave the task queued and try later. If it reports a folder trust prompt, ask the user.
-   Once they agree, `scripts/child <scope> trust ~/code/<repo>` accepts it and
-   prints the link.
+   otherwise leave the task queued and try later.
 5. `handoff` and `start` print the session id and the claude.ai link. Run
    `task start <task id> <session id> <link>`. With no link yet, pass `none`,
    then run `task start` again once `scripts/child <scope> link ~/code/<repo>`
@@ -133,13 +131,13 @@ Give a task to its repo's child:
 
 Then:
 
-- Resume: `scripts/child <scope> resume ~/code/<repo>`. It resumes the
-  session last recorded for the repo, in the worktree that session ran in.
-  Pass a session id from `task session <task id>` to pick another.
+- Resume: `scripts/child <scope> resume ~/code/<repo>` runs in the worktree
+  its session ran in. Pass a session id from `task session <task id>` to pick
+  another.
 - Link again: `scripts/child <scope> link ~/code/<repo>`.
 - A window named by task id comes from before children were kept per repo.
   Stop it once its task waits on review, so the repo can get a child of its
-  own.
+  own. Run `scripts/child` with no arguments for its usage.
 - Keep a repo's child when its task goes to review, merges or closes: it
   takes the repo's next task, or the user's rework.
 - Free a slot: when another repo needs a slot, pick a child whose repo has
@@ -181,8 +179,8 @@ default.
   task queued.
 - If Claude exits at once in a new sandboxed child, its sandbox could not
   start, and its recorded session never ran: don't resume it. Tell the user,
-  then `scripts/child <scope> stop ~/code/<repo>`. Once they fix it, start the
-  task again. `start` reuses the worktree and branch, and records a new
+  `task park` the task, then `scripts/child <scope> stop ~/code/<repo>`. Once
+  they fix it, start the task again. `start` reuses the worktree and branch, and records a new
   session.
 - Your own session is never sandboxed yet.
 
