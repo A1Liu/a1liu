@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  echo "usage: capped <memory MB> <tasks> [--] <command> [<arg>]..." >&2
+  exit 2
+}
+
+[ $# -ge 3 ] || usage
+[[ "$1" =~ ^[1-9][0-9]*$ ]] || { echo "bad memory cap: $1" >&2; exit 1; }
+[[ "$2" =~ ^[1-9][0-9]*$ ]] || { echo "bad task cap: $2" >&2; exit 1; }
+memory=$1 tasks=$2
+shift 2
+[ "${1:-}" != -- ] || shift
+[ $# -ge 1 ] || usage
+exec systemd-run --user --scope --quiet --collect --slice=claude.slice \
+  -p "MemoryMax=${memory}M" -p "MemorySwapMax=$((memory / 2))M" -p "TasksMax=$tasks" -p OOMPolicy=continue -- "$@"

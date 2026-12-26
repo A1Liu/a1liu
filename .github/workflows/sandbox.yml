@@ -5,6 +5,7 @@ on:
     paths:
       - .agents/skills/sandbox/**
       - .agents/skills/orchestrator/scripts/child
+      - .agents/skills/orchestrator/scripts/capped*
       - .github/workflows/sandbox.yml
   workflow_dispatch:
 
@@ -21,9 +22,22 @@ jobs:
           sudo apt-get install -yq bubblewrap shellcheck jq
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo sysctl -w dev.tty.legacy_tiocsti=0
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
 
       - name: Shellcheck
-        run: shellcheck .agents/skills/sandbox/scripts/wrap .agents/skills/sandbox/scripts/wrap.test .agents/skills/orchestrator/scripts/child
+        run: |
+          shellcheck .agents/skills/sandbox/scripts/wrap .agents/skills/sandbox/scripts/wrap.test \
+            .agents/skills/orchestrator/scripts/child .agents/skills/orchestrator/scripts/capped \
+            .agents/skills/orchestrator/scripts/capped.test
 
-      - name: Test
+      - name: Test wrap
         run: .agents/skills/sandbox/scripts/wrap.test
+
+      - name: Test capped
+        run: |
+          for _ in $(seq 30); do
+            systemctl --user is-system-running --wait >/dev/null 2>&1 && break
+            sleep 1
+          done
+          .agents/skills/orchestrator/scripts/capped.test
