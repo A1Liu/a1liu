@@ -1,0 +1,29 @@
+name: Sandbox
+
+on:
+  pull_request:
+    paths:
+      - .agents/skills/sandbox/**
+      - .agents/skills/orchestrator/scripts/child
+      - .github/workflows/sandbox.yml
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq bubblewrap shellcheck jq
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo sysctl -w dev.tty.legacy_tiocsti=0
+
+      - name: Shellcheck
+        run: shellcheck .agents/skills/sandbox/scripts/wrap .agents/skills/sandbox/scripts/wrap.test .agents/skills/orchestrator/scripts/child
+
+      - name: Test
+        run: .agents/skills/sandbox/scripts/wrap.test
