@@ -29,14 +29,12 @@ brief=$(<"$here/../orchestrator-brief.md")
 brief=${brief//"<scope>"/"$scope"}
 brief=${brief//"<checkout>"/"$checkout"}
 brief=${brief//"<repo rule>"/"$rule"}
-briefs="$HOME/.local/share/orchestrator/.briefs/$scope"
-mkdir -p "$briefs"
-prompt="$briefs/orchestrator.md"
+prompt="$HOME/.local/share/orchestrator/$scope/prompts/orchestrator.md"
 printf '%s\n' "$brief" > "$prompt"
 
 status=0
 out=$("$here/child" "$scope" start "$checkout" orchestrator "$prompt") || status=$?
 [ -z "$out" ] || echo "$out"
 id=$(sed -n 's/^id: //p' <<<"$out")
-[ -z "$id" ] || echo "$id" > "$briefs/orchestrator.session"
+[ -z "$id" ] || "$here/tasks" "$scope" kv set orchestrator-session "$id" >/dev/null
 exit "$status"
