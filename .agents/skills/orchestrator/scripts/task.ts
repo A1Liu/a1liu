@@ -46,20 +46,23 @@ export type Blocked = z.output<typeof blockedSchema>;
 
 const prSchema = z.object({
   state: z.string(),
-  merged_at: z.string().nullish(),
-  draft: z.boolean().nullish(),
+  merged_at: z.string().nullable(),
+  draft: z.boolean(),
   number: z.number(),
 });
+export type PrState = z.output<typeof prSchema> & { url: string };
 
-export type Category =
-  | "backlog"
-  | "user"
-  | "blocked"
-  | "deploy"
-  | "review"
-  | "todo"
-  | "progress"
-  | "other";
+const sections = [
+  ["user", "User tasks"],
+  ["todo", "Todo"],
+  ["blocked", "Blocked"],
+  ["progress", "In progress"],
+  ["review", "Ready for review"],
+  ["deploy", "Awaiting deploy"],
+  ["backlog", "Backlog"],
+] as const;
+
+export type Category = typeof sections[number][0] | "other";
 
 export const hasLabel = (task: Task, label: string) =>
   task.labels.includes(label);
@@ -128,16 +131,6 @@ const ref = (task: Task) =>
   `\`${task.id}\` ` +
   link(task.title, task.metadata.prs.at(-1) ?? task.metadata.session_url);
 
-const sections: [Category, string][] = [
-  ["user", "User tasks"],
-  ["todo", "Todo"],
-  ["blocked", "Blocked"],
-  ["progress", "In progress"],
-  ["review", "Ready for review"],
-  ["deploy", "Awaiting deploy"],
-  ["backlog", "Backlog"],
-];
-
 export function list(
   all: Task[],
   blocked: Blocked[],
@@ -191,12 +184,10 @@ export function list(
 
 export function httpsUrl(remote: string): string {
   const url = remote
-    .replace(/[?#].*$/, "")
-    .replace(/^ssh:\/\/([^@/]*@)?([^/:]+)(:[0-9]+)?\//, "https://$2/")
-    .replace(/^[^@/:]+@([^:/]+):/, "https://$1/")
-    .replace(/^https?:\/\/[^/]*@/, "https://")
+    .replace(/^(ssh:\/\/)?git@([^:/]+)[:/]/, "https://$2/")
+    .replace(/^https:\/\/[^/@]*@/, "https://")
     .replace(/\.git$/, "");
-  return /^https:\/\/[A-Za-z0-9.-]+(\/[A-Za-z0-9._-]+)+$/.test(url) ? url : "";
+  return url.startsWith("https://") ? url : "";
 }
 
 export const tokenVar = (url: string) =>
@@ -213,14 +204,6 @@ export function apiUrl(url: string): string | null {
     ? `https://api.github.com/repos/${m[1]}/${m[2]}/pulls/${m[3]}`
     : null;
 }
-
-export type PrState = {
-  url: string;
-  state: string;
-  mergedAt: string;
-  draft: boolean | null;
-  number: number;
-};
 
 export type SyncAction =
   | { kind: "none" }
@@ -243,7 +226,7 @@ export function decideSync(
   deploys: boolean
 ): SyncAction {
   const meta = task.metadata;
-  const isMerged = (pr: PrState) => pr.state === "closed" && pr.mergedAt !== "";
+  const isMerged = (pr: PrState) => pr.merged_at !== null;
   const merged = prs.filter(isMerged).map((pr) => `#${pr.number}`);
   const closed = prs
     .filter((pr) => pr.state === "closed" && !isMerged(pr))
@@ -272,59 +255,18 @@ export function decideSync(
   return { kind: "open", unstick: syncStuck, ready: review ? ready : null };
 }
 
-export type PrResponse = {
-  status: number;
-  remaining: string | null;
-  retryAfter: string | null;
-  body: string;
-};
-
-function parseJson(body: string): unknown {
-  try {
-    return JSON.parse(body);
-  } catch {
-    return undefined;
-  }
-}
-
-export function readPr(
-  url: string,
-  response: PrResponse,
-  tokenName: string
-): PrState | string {
-  const { status, remaining, retryAfter } = response;
+export function httpError(status: number, tokenName: string): string {
   if (status === 401) return `GitHub rejected ${tokenName} (HTTP 401)`;
-  if (status === 403 || status === 429) {
-    return remaining === "0" || (retryAfter ?? "") !== ""
-      ? `GitHub rate limit hit (HTTP ${status})`
-      : `${tokenName} lacks access (HTTP ${status})`;
-  }
-  if (status === 404)
-    return `not found, or ${tokenName} cannot see the repo (HTTP 404)`;
-  if (status !== 200) return `HTTP ${status}`;
-  const pr = prSchema.safeParse(parseJson(response.body));
-  if (!pr.success) return "GitHub sent no PR state";
-  const { state, merged_at, draft, number } = pr.data;
-  return {
-    url,
-    state,
-    mergedAt: merged_at ?? "",
-    draft: draft ?? null,
-    number,
-  };
+  if (status === 403 || status === 404)
+    return `${tokenName} cannot see the repo, or hit the rate limit (HTTP ${status})`;
+  return `HTTP ${status}`;
 }
 
 const scripts = import.meta.dir;
 
-export class Exit extends Error {
-  constructor(readonly code: number) {
-    super(`exit ${code}`);
-  }
-}
-
 function fail(message: string, code = 1): never {
-  console.error(message);
-  throw new Exit(code);
+  if (message !== "") console.error(message);
+  throw new CommanderError(code, "task.fail", message);
 }
 
 type Result = { code: number; out: string };
@@ -340,7 +282,7 @@ function run(cmd: string[], quietErrors = false): Result {
 }
 
 function check(result: Result): string {
-  if (result.code !== 0) throw new Exit(result.code);
+  if (result.code !== 0) fail("", result.code);
   return result.out;
 }
 
@@ -448,13 +390,9 @@ async function fetchPr(url: string): Promise<PrState | string> {
       },
       signal: AbortSignal.timeout(20_000),
     });
-    const response = {
-      status: res.status,
-      remaining: res.headers.get("x-ratelimit-remaining"),
-      retryAfter: res.headers.get("retry-after"),
-      body: await res.text(),
-    };
-    return readPr(url, response, name);
+    if (!res.ok) return httpError(res.status, name);
+    const pr = prSchema.safeParse(await res.json().catch(() => null));
+    return pr.success ? { ...pr.data, url } : "GitHub sent no PR state";
   } catch (e) {
     return `request failed: ${e instanceof Error ? e.message : String(e)}`;
   }
@@ -531,16 +469,15 @@ async function sync(store: Store): Promise<boolean> {
   return ok;
 }
 
-const reviewUrl =
-  /^(https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[0-9]+)([/?#]\S*)?$|^https:\/\/\S+\/(pull|merge_requests)\/[0-9]+([/?#]\S*)?$/;
+const prPrefix =
+  /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[0-9]+(?=[/?#]|$)/;
 
 function review(store: Store, id: string, target: string): void {
-  const m = reviewUrl.exec(target);
-  if (!m && (!/\S/.test(target) || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(target))) {
-    fail("a ref is one line of text", 2);
+  if (!/\S/.test(target) || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(target)) {
+    fail("a ref is one line of text");
   }
   const { prs, refs } = store.show(id).metadata;
-  const pr = m && (m[1] ?? target);
+  const pr = prPrefix.exec(target)?.[0];
   store.update(id, {
     status: "in_progress",
     add: [labels.review],
@@ -667,7 +604,7 @@ export function program(scope: string): Command {
     "on or off: the repo's merged tasks wait for deployed",
     (repo, state) => {
       if (state !== "on" && state !== "off") {
-        fail(`deploys takes on or off, not ${state}`, 2);
+        fail(`deploys takes on or off, not ${state}`);
       }
       const key = `deploys:${repoLabel(repo)}`;
       if (state === "on") store.bd("kv", "set", key, "1");
@@ -690,24 +627,19 @@ export function program(scope: string): Command {
     console.log(list(store.all(), store.blocked(), repos));
   });
   command("sync", "move tasks by their GitHub PRs' state", async () => {
-    if (!(await sync(store))) throw new Exit(1);
+    if (!(await sync(store))) fail("");
   });
   return cli;
 }
 
 export async function main(argv: string[]): Promise<number> {
   const [scope = "", ...args] = argv;
-  const rest = scope.startsWith("-") ? argv : args;
-  if (scope === "") {
-    console.error("usage: task <scope> <command> [args]");
-    return 2;
-  }
+  const rest = scope === "" || scope.startsWith("-") ? argv : args;
   try {
     await program(scope).parseAsync(rest, { from: "user" });
     return 0;
   } catch (e) {
-    if (e instanceof Exit) return e.code;
-    if (e instanceof CommanderError) return e.exitCode === 0 ? 0 : 2;
+    if (e instanceof CommanderError) return e.exitCode;
     throw e;
   }
 }

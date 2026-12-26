@@ -13,7 +13,7 @@ import {
   httpsUrl,
   list,
   next,
-  readPr,
+  httpError,
   stuckReason,
   syncedPrs,
   tokenVar,
@@ -197,14 +197,9 @@ None.
 describe("httpsUrl", () => {
   test.each([
     ["git@github.com:o/r.git", "https://github.com/o/r"],
-    ["ssh://git@github.com:22/o/r.js.git", "https://github.com/o/r.js"],
-    ["ssh://github.com/o/r", "https://github.com/o/r"],
+    ["ssh://git@github.com/o/r.git", "https://github.com/o/r"],
     ["https://user:secret@github.com/o/r.git", "https://github.com/o/r"],
-    ["http://u@github.com/o/r?x=1#y", "https://github.com/o/r"],
-    ["http://github.com/o/r", ""],
     ["/srv/git/r.git", ""],
-    ["https://github.com", ""],
-    ["", ""],
   ])("%s", (remote, url) => expect(httpsUrl(remote)).toBe(url));
 });
 
@@ -241,12 +236,12 @@ describe("decideSync", () => {
   ): PrState => ({
     url: `https://github.com/o/r/pull/${number}`,
     state,
-    mergedAt: "",
+    merged_at: null,
     draft: true,
     number,
     ...fields,
   });
-  const merged = pr(1, "closed", { mergedAt: "2026-01-01T00:00:00Z" });
+  const merged = pr(1, "closed", { merged_at: "2026-01-01T00:00:00Z" });
   const stuck = t({ status: "blocked", metadata: { closed: ["#9"] } });
 
   test("closes a task whose PRs all merged or closed", () => {
@@ -328,58 +323,12 @@ describe("decideSync", () => {
   });
 });
 
-describe("readPr", () => {
-  const url = "https://github.com/o/r/pull/7";
-  const res = (
-    status: number,
-    body = "",
-    remaining: string | null = null,
-    retryAfter: string | null = null
-  ) => ({
-    status,
-    body,
-    remaining,
-    retryAfter,
-  });
-
-  test("reads a PR's state", () => {
-    expect(
-      readPr(
-        url,
-        res(
-          200,
-          '{"state":"closed","merged_at":"2026-01-01T00:00:00Z","draft":false,"number":7}'
-        ),
-        "T"
-      )
-    ).toEqual({
-      url,
-      state: "closed",
-      mergedAt: "2026-01-01T00:00:00Z",
-      draft: false,
-      number: 7,
-    });
-    expect(
-      readPr(
-        url,
-        res(200, '{"state":"open","merged_at":null,"draft":true,"number":7}'),
-        "T"
-      )
-    ).toMatchObject({ mergedAt: "", draft: true });
-  });
-
-  test.each([
-    [res(401), "GitHub rejected T (HTTP 401)"],
-    [res(403, "", "0"), "GitHub rate limit hit (HTTP 403)"],
-    [res(429, "", null, "60"), "GitHub rate limit hit (HTTP 429)"],
-    [res(403, "", "4999"), "T lacks access (HTTP 403)"],
-    [res(404), "not found, or T cannot see the repo (HTTP 404)"],
-    [res(500), "HTTP 500"],
-    [res(200, "<html>"), "GitHub sent no PR state"],
-    [res(200, '{"message":"x"}'), "GitHub sent no PR state"],
-  ])("names the cause: %o", (response, message) =>
-    expect(readPr(url, response, "T")).toBe(message)
+test("httpError names the likely cause", () => {
+  expect(httpError(401, "T")).toBe("GitHub rejected T (HTTP 401)");
+  expect(httpError(404, "T")).toBe(
+    "T cannot see the repo, or hit the rate limit (HTTP 404)"
   );
+  expect(httpError(500, "T")).toBe("HTTP 500");
 });
 
 describe.skipIf(!Bun.which("bd"))("the task command", () => {
@@ -504,14 +453,14 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
     cli("done", id);
   }, 60_000);
 
-  test("refuses bad arguments with usage", () => {
-    expect(cli("go").code).toBe(2);
-    expect(cli("bogus").code).toBe(2);
-    expect(cli("review", "t-x", "   ").code).toBe(2);
+  test("refuses bad arguments", () => {
+    expect(cli("go").code).toBe(1);
+    expect(cli("bogus").code).toBe(1);
+    expect(cli("review", "t-x", "   ").code).toBe(1);
     expect(
       cli("review", "t-x", "a\u2028pr: https://github.com/o/r/pull/5").code
-    ).toBe(2);
-    expect(cli("deploys", "foo", "maybe").code).toBe(2);
-    expect(cli().code).toBe(2);
+    ).toBe(1);
+    expect(cli("deploys", "foo", "maybe").code).toBe(1);
+    expect(cli().code).toBe(1);
   }, 60_000);
 });
