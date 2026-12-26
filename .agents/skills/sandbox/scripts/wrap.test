@@ -15,7 +15,7 @@ check() {
   fi
 }
 
-export HOME="$root/home"
+export HOME="$root/home" SANDBOX_TOKEN_VAR=TEST_TOKEN TEST_TOKEN=T0
 mkdir -p "$HOME/.ssh" "$HOME/.claude" "$HOME/code" "$HOME/.cache/claude-children/s/other"
 echo key >"$HOME/.ssh/id_test"
 echo 'export GITHUB_TOKEN=x' >"$HOME/.zshrc"
@@ -53,19 +53,23 @@ echo "run_files=$(find /run -type f | sort | tr '\n' ' ')"
 echo "run_user=$(ls -A /run/user | tr '\n' ' ')$(stat -c %a "$XDG_RUNTIME_DIR")"
 echo "resolv=$(t "test -r /etc/resolv.conf")"
 echo "other_cache=$(t "test -e $HOME/.cache/claude-children/s/other/f")"
-echo "pat=$PERSONAL_ACCESS_TOKEN gh=$GH_TOKEN github=${GITHUB_TOKEN:-} fn=$(env | grep -c '^BASH_FUNC' || true)"
+echo "pat=${PERSONAL_ACCESS_TOKEN:-} mapped=${TEST_TOKEN:-} gh=$GH_TOKEN github=${GITHUB_TOKEN:-} fn=$(env | grep -c '^BASH_FUNC' || true)"
 EOF
 )
 proxies=$(find "${XDG_RUNTIME_DIR:-/tmp}" -maxdepth 1 -name 'sandbox-proxy.*' 2>/dev/null | sort)
 linked=$({ find /etc -maxdepth 3 -type l -exec readlink -f {} + 2>/dev/null || true; } | while read -r f; do
   [[ "$f" != /run/* ]] || [ ! -f "$f" ] || echo "$f"
 done | sort -u | tr '\n' ' ')
-out=$(export -f check; PERSONAL_ACCESS_TOKEN=P1 GITHUB_TOKEN=G1 jail /bin/sh -c "$probe")
+out=$(export -f check; PERSONAL_ACCESS_TOKEN=P1 GITHUB_TOKEN=G1 TEST_TOKEN=T1 jail /bin/sh -c "$probe")
 for want in ssh=no zshrc=no other_repo=no commit=yes store_config=no store_hooks=no store_modules=no \
-  own_cache=yes other_cache=no run_sockets=0 "run_files=$linked" "run_user=$(id -u) 700" resolv=yes "pat=P1 gh=P1 github= fn=0"; do
+  own_cache=yes other_cache=no run_sockets=0 "run_files=$linked" "run_user=$(id -u) 700" resolv=yes "pat= mapped= gh=T1 github= fn=0"; do
   check "inside: ${want%%=*}" "$(grep -x "${want%%=*}=.*" <<<"$out" || true)" "$want"
 done
 
+check "refuses an unset token" "$(TEST_TOKEN='' jail /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused
+check "refuses a bad token name" "$(SANDBOX_TOKEN_VAR='A-B' jail /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused
+check "no mapping, no token" "$(SANDBOX_TOKEN_VAR='' PERSONAL_ACCESS_TOKEN=P1 jail /bin/sh -c "echo \"\${GH_TOKEN-unset} \${PERSONAL_ACCESS_TOKEN-unset}\"")" "unset unset"
+check "defaults to PERSONAL_ACCESS_TOKEN" "$(env -u SANDBOX_TOKEN_VAR PERSONAL_ACCESS_TOKEN=P2 "$wrap" child "$HOME/code/r" "$worktree" "$config" -- printenv GH_TOKEN)" P2
 check "exit status passes through" "$(jail /bin/sh -c 'exit 7' && echo 0 || echo $?)" 7
 
 check "credential copy has no refresh token" "$(jq -c . "$config/.credentials.json")" \
@@ -76,7 +80,7 @@ printf '{"claudeAiOauth":{"accessToken":"OWN","refreshToken":"R2"}}' >"$config/.
 jail /bin/true
 check "child's own login kept" "$(jq -r .claudeAiOauth.accessToken "$config/.credentials.json")" OWN
 
-PERSONAL_ACCESS_TOKEN=SECRET_IN_ARGV jail /bin/sleep 2 &
+TEST_TOKEN=SECRET_IN_ARGV jail /bin/sleep 2 &
 sleep 1
 tree() { echo "$1"; local child; for child in $(pgrep -P "$1"); do tree "$child"; done; }
 hits=0

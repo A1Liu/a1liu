@@ -33,7 +33,11 @@ the child, usually the largest, and the rest go on.
 `scripts/child` starts a child only with its whole cap free, so a cap above
 what the machine can spare keeps that scope's children waiting. A sandboxed
 child reaches only the hosts in kv `child-hosts`, or the sandbox skill's
-default when unset: add a repo's own services there.
+default when unset: add a repo's own services there. It gets one GitHub
+token, from the variable that kv `github-token:<owner>/<repo>`,
+`github-token:<owner>` or `github-token` names, in that order. Without one,
+it gets `NYCDSA_ACCESS_TOKEN` for `nycdsa` repos and `PERSONAL_ACCESS_TOKEN`
+for the rest. Set these to a token scoped to that repo.
 
 ## Rules
 
