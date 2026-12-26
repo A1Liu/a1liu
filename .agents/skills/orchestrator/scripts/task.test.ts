@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { z } from "zod";
 import {
   type PrState,
-  type SyncRow,
   type Task,
   taskSchema,
   blockersOf,
@@ -14,11 +13,10 @@ import {
   httpsUrl,
   list,
   next,
-  prUrls,
   readPr,
-  syncRow,
+  stuckReason,
+  syncedPrs,
   tokenVar,
-  tsv,
 } from "./task.ts";
 
 const task = (
@@ -127,10 +125,14 @@ describe("list", () => {
         title: "Ship",
         status: "in_progress",
         labels: ["repo:foo", "review", "parked"],
-        external_ref: "https://github.com/o/foo/pull/5",
-        notes:
-          "session: s1 https://claude.ai/code/session_1\npr: https://github.com/o/foo/pull/4\npr: https://github.com/o/foo/pull/5\nstuck: see pr: https://github.com/o/foo/pull/9\nref: branch@abc\nref: https://claude.ai/artifact/x",
-        metadata: { session_url: "https://claude.ai/code/session_1" },
+        metadata: {
+          session_url: "https://claude.ai/code/session_1",
+          prs: [
+            "https://github.com/o/foo/pull/4",
+            "https://github.com/o/foo/pull/5",
+          ],
+          refs: ["branch@abc", "https://claude.ai/artifact/x"],
+        },
       }),
       task("t03", { title: "Wait", labels: ["repo:bar"] }),
       task("t04", {
@@ -218,92 +220,20 @@ test("tokenVar picks the NYC-DSA token for its org only", () => {
   );
 });
 
-describe("prUrls", () => {
-  test("reads PRs from the external ref and from notes that start a line", () => {
-    const t = task("t01", {
-      external_ref: "https://github.com/o/r/pull/2",
-      notes:
-        "pr: https://github.com/o/r/pull/3\nstuck: pr: https://github.com/o/r/pull/9\npr: https://github.com/o/r/pull/2\npr: https://gitlab.com/o/r/merge_requests/1",
-    });
-    expect(prUrls(t)).toEqual([
-      "https://github.com/o/r/pull/2",
-      "https://github.com/o/r/pull/3",
-    ]);
-  });
-
-  test("ignores a task whose external ref is not a GitHub PR", () => {
-    expect(
-      prUrls(
-        task("t01", {
-          external_ref: "https://gitlab.com/o/r/merge_requests/1",
-          notes: "pr: https://github.com/o/r/pull/3",
-        })
-      )
-    ).toEqual([]);
-  });
-});
-
-test("only a newline starts a note line, as in jq", () => {
-  const t = task("t01", {
-    notes:
-      "x\u2028pr: https://github.com/o/r/pull/5\ry\rpr: https://github.com/o/r/pull/6\npr: https://github.com/o/r/pull/7",
-  });
-  expect(prUrls(t)).toEqual(["https://github.com/o/r/pull/7"]);
-});
-
-test("a blocker with no title renders as jq does", () => {
-  const all = [task("t01", { title: null }), task("t02")];
-  expect(list(all, [{ id: "t02", blocked_by: ["t01"] }], {})).toContain(
-    "- `t02` T02, blocked by `t01` \n"
-  );
-});
-
-describe("syncRow", () => {
-  test("marks a task stuck by sync itself", () => {
-    const row = syncRow(
-      task("t01", {
-        status: "blocked",
-        external_ref: "https://github.com/o/r/pull/1",
-        metadata: {
-          stuck: "PR closed without merging: #1",
-          synced_closed: "PR closed without merging: #1",
-        },
-      })
-    );
-    expect(row?.syncStuck).toBe(true);
-    expect(
-      syncRow(
-        task("t02", {
-          status: "blocked",
-          external_ref: "https://github.com/o/r/pull/1",
-          metadata: {
-            stuck: "other",
-            synced_closed: "PR closed without merging: #1",
-          },
-        })
-      )?.syncStuck
-    ).toBe(false);
-  });
-
-  test("skips tasks without PRs", () => {
-    expect(syncRow(task("t01"))).toBeNull();
-  });
+test("syncedPrs reads GitHub PRs of open tasks only", () => {
+  const prs = [
+    "https://github.com/o/r/pull/2",
+    "https://gitlab.com/o/r/merge_requests/1",
+  ];
+  expect(syncedPrs(task("t01", { metadata: { prs } }))).toEqual([prs[0]]);
+  expect(
+    syncedPrs(task("t02", { status: "closed", metadata: { prs } }))
+  ).toEqual([]);
 });
 
 describe("decideSync", () => {
-  const row = (fields: Partial<SyncRow> = {}): SyncRow => ({
-    id: "t01",
-    status: "in_progress",
-    repo: "foo",
-    review: false,
-    deploy: false,
-    syncStuck: false,
-    syncedClosed: "",
-    syncedReview: "",
-    urls: [],
-    hasRefs: false,
-    ...fields,
-  });
+  const t = (fields: Partial<z.input<typeof taskSchema>> = {}) =>
+    task("t01", { status: "in_progress", labels: ["repo:foo"], ...fields });
   const pr = (
     number: number,
     state: string,
@@ -317,52 +247,49 @@ describe("decideSync", () => {
     ...fields,
   });
   const merged = pr(1, "closed", { mergedAt: "2026-01-01T00:00:00Z" });
+  const stuck = t({ status: "blocked", metadata: { closed: ["#9"] } });
 
   test("closes a task whose PRs all merged or closed", () => {
-    expect(decideSync(row(), [merged, pr(2, "closed")], false)).toEqual({
+    expect(decideSync(t(), [merged, pr(2, "closed")], false)).toEqual({
       kind: "close",
-      merged: "#1",
+      merged: ["#1"],
     });
   });
 
   test("leaves a task with a ref for the user to close", () => {
-    expect(decideSync(row({ hasRefs: true }), [merged], false)).toEqual({
-      kind: "none",
-    });
+    expect(
+      decideSync(t({ metadata: { refs: ["branch@abc"] } }), [merged], false)
+    ).toEqual({ kind: "none" });
   });
 
   test("holds a merge in a deploys repo until deployed", () => {
-    expect(decideSync(row(), [merged], true)).toEqual({
+    expect(decideSync(t(), [merged], true)).toEqual({
       kind: "await-deploy",
-      merged: "#1",
+      merged: ["#1"],
     });
-    expect(decideSync(row({ deploy: true }), [merged], true)).toEqual({
+    expect(decideSync(t({ labels: ["deploy"] }), [merged], true)).toEqual({
       kind: "none",
     });
   });
 
   test("marks a task stuck once when every PR closed unmerged", () => {
-    const reason = "PR closed without merging: #2 #3";
-    expect(
-      decideSync(row(), [pr(2, "closed"), pr(3, "closed")], false)
-    ).toEqual({ kind: "stuck", reason });
+    const closed = [pr(2, "closed"), pr(3, "closed")];
+    expect(decideSync(t(), closed, false)).toEqual({
+      kind: "stuck",
+      closed: ["#2", "#3"],
+    });
     expect(
       decideSync(
-        row({ syncedClosed: reason }),
-        [pr(2, "closed"), pr(3, "closed")],
+        t({ status: "blocked", metadata: { closed: ["#2", "#3"] } }),
+        closed,
         false
       )
     ).toEqual({ kind: "none" });
+    expect(stuckReason(["#2", "#3"])).toBe("PR closed without merging: #2 #3");
   });
 
   test("unsticks a task stuck by sync once a PR is open", () => {
-    expect(
-      decideSync(
-        row({ status: "blocked", syncStuck: true }),
-        [pr(2, "open")],
-        false
-      )
-    ).toEqual({
+    expect(decideSync(stuck, [pr(2, "open")], false)).toEqual({
       kind: "open",
       unstick: true,
       ready: null,
@@ -371,14 +298,12 @@ describe("decideSync", () => {
 
   test("marks a newly ready PR for review", () => {
     const ready = pr(2, "open", { draft: false });
-    expect(decideSync(row(), [merged, ready], false)).toEqual({
+    expect(decideSync(t(), [merged, ready], false)).toEqual({
       kind: "open",
       unstick: false,
       ready: ready.url,
     });
-    expect(
-      decideSync(row({ status: "blocked", syncStuck: true }), [ready], false)
-    ).toEqual({
+    expect(decideSync(stuck, [ready], false)).toEqual({
       kind: "open",
       unstick: true,
       ready: ready.url,
@@ -388,18 +313,18 @@ describe("decideSync", () => {
   test("never undoes rework or reviews twice", () => {
     const ready = pr(2, "open", { draft: false });
     expect(
-      decideSync(row({ syncedReview: ready.url }), [ready], false)
+      decideSync(t({ metadata: { synced_review: ready.url } }), [ready], false)
     ).toEqual({ kind: "none" });
-    expect(decideSync(row({ review: true }), [ready], false)).toEqual({
+    expect(decideSync(t({ labels: ["review"] }), [ready], false)).toEqual({
       kind: "none",
     });
-    expect(decideSync(row({ status: "blocked" }), [ready], false)).toEqual({
+    expect(decideSync(t({ status: "blocked" }), [ready], false)).toEqual({
       kind: "none",
     });
   });
 
   test("does nothing while only drafts are open", () => {
-    expect(decideSync(row(), [pr(2, "open")], false)).toEqual({ kind: "none" });
+    expect(decideSync(t(), [pr(2, "open")], false)).toEqual({ kind: "none" });
   });
 });
 
@@ -455,10 +380,6 @@ describe("readPr", () => {
   ])("names the cause: %o", (response, message) =>
     expect(readPr(url, response, "T")).toBe(message)
   );
-});
-
-test("tsv escapes like jq @tsv", () => {
-  expect(tsv(["a\tb", "c\\d\ne"])).toBe("a\\tb\tc\\\\d\\ne");
 });
 
 describe.skipIf(!Bun.which("bd"))("the task command", () => {
@@ -517,10 +438,10 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
       cli("review", id, "https://github.com/o/foo/pull/3/files").code
     ).toBe(0);
     const shown = JSON.parse(bd("show", id, "--json"))[0];
-    expect(shown.external_ref).toBe("https://github.com/o/foo/pull/3");
-    expect(shown.metadata.synced_review).toBe(
-      "https://github.com/o/foo/pull/3"
-    );
+    expect(shown.metadata).toMatchObject({
+      prs: ["https://github.com/o/foo/pull/3"],
+      synced_review: "https://github.com/o/foo/pull/3",
+    });
     expect(shown.labels).toContain("review");
     expect(cli("list").out).toContain(
       `- \`${id}\` Port it, foo, [session](https://claude.ai/code/session_X), [foo#3](https://github.com/o/foo/pull/3)\n`
