@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+import asyncio
+import ctypes
+import ipaddress
+import os
+import re
+import signal
+import socket
+import sys
+
+USAGE = """usage: proxy serve <socket> <host>[:<port>]...
+       proxy run <port> <socket> [--] <command> [<arg>]..."""
+
+
+def usage():
+    print(USAGE, file=sys.stderr)
+    sys.exit(2)
+
+
+NAME = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*")
+LITERAL = re.compile(r"[0-9a-f:.]+")
+PORT = re.compile(r"[0-9]{1,5}")
+
+
+async def pipe(reader, writer):
+    while True:
+        data = await reader.read(65536)
+        if not data:
+            break
+        writer.write(data)
+        await writer.drain()
+    if writer.can_write_eof():
+        writer.write_eof()
+
+
+async def splice(a, b):
+    tasks = [asyncio.ensure_future(pipe(a[0], b[1])), asyncio.ensure_future(pipe(b[0], a[1]))]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for writer in (a[1], b[1]):
+            writer.close()
+
+
+def address(host, port):
+    if port is None or not PORT.fullmatch(port) or not 0 < int(port) < 65536:
+        return None
+    host = host.lower()
+    if host.endswith("."):
+        host = host[:-1]
+    if LITERAL.fullmatch(host):
+        try:
+            return str(ipaddress.ip_address(host)), int(port), True
+        except ValueError:
+            pass
+    return (host, int(port), False) if NAME.fullmatch(host) else None
+
+
+def split(authority, default=None):
+    if authority.startswith("["):
+        host, close, port = authority[1:].partition("]")
+        if not close or (port and not port.startswith(":")):
+            return None
+        port = port[1:] if port else default
+    elif authority.count(":") == 1:
+        host, _, port = authority.partition(":")
+    elif ":" not in authority:
+        host, port = authority, default
+    else:
+        return None
+    return address(host, port)
+
+
+def rule(entry):
+    found = split(entry, "443")
+    if not found:
+        sys.exit(f"bad host {entry!r}: use <host> or <host>:<port>")
+    return found
+
+
+def allowed(rules, host, port):
+    return any(
+        port == p and (host == name or (not literal and host.endswith("." + name))) for name, p, literal in rules
+    )
+
+
+async def refuse(writer, status, reason):
+    writer.write(f"HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{reason}\n".encode())
+    try:
+        await writer.drain()
+    finally:
+        writer.close()
+
+
+async def handle(rules, reader, writer):
+    try:
+        await tunnel(rules, reader, writer)
+    except Exception:
+        writer.close()
+
+
+async def tunnel(rules, reader, writer):
+    try:
+        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 30)
+    except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, OSError):
+        writer.close()
+        return
+    method, _, rest = head.decode("latin-1").partition(" ")
+    if method != "CONNECT":
+        await refuse(writer, "405 Method Not Allowed", "the sandbox proxy only tunnels HTTPS with CONNECT")
+        return
+    found = split(rest.partition(" ")[0])
+    if not found or not allowed(rules, found[0], found[1]):
+        await refuse(writer, "403 Forbidden", f"not on the sandbox allow-list: {rest.partition(' ')[0]}")
+        return
+    try:
+        upstream = await asyncio.wait_for(asyncio.open_connection(found[0], found[1]), 15)
+    except (asyncio.TimeoutError, OSError) as error:
+        await refuse(writer, "502 Bad Gateway", f"cannot reach {found[0]}:{found[1]}: {error}")
+        return
+    writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+    await splice((reader, writer), upstream)
+
+
+async def serve(path, rules):
+    server = await asyncio.start_unix_server(lambda r, w: handle(rules, r, w), path, limit=16384)
+    os.chmod(path, 0o600)
+    async with server:
+        await server.serve_forever()
+
+
+async def forward(listener, path):
+    async def connect(reader, writer):
+        try:
+            upstream = await asyncio.open_unix_connection(path)
+        except OSError:
+            writer.close()
+            return
+        await splice((reader, writer), upstream)
+
+    server = await asyncio.start_server(connect, sock=listener)
+    async with server:
+        await server.serve_forever()
+
+
+def die_with_parent(sig, parent):
+    ctypes.CDLL(None, use_errno=True).prctl(1, sig)
+    if os.getppid() != parent:
+        os._exit(0)
+
+
+def run(port, path, command):
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", port))
+    listener.listen(64)
+    parent = os.getpid()
+    if os.fork() == 0:
+        die_with_parent(signal.SIGKILL, parent)
+        os.setsid()
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        asyncio.run(forward(listener, path))
+        os._exit(0)
+    listener.close()
+    try:
+        os.execvp(command[0], command)
+    except OSError as error:
+        sys.exit(f"cannot run {command[0]}: {error.strerror}")
+
+
+def main(argv):
+    if len(argv) >= 3 and argv[0] == "serve":
+        rules = [rule(entry) for entry in argv[2:]]
+        die_with_parent(signal.SIGTERM, os.getppid())
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        try:
+            asyncio.run(serve(argv[1], rules))
+        except KeyboardInterrupt:
+            pass
+    elif len(argv) >= 4 and argv[0] == "run" and PORT.fullmatch(argv[1]):
+        command = argv[3:]
+        if command[0] == "--":
+            command = command[1:]
+        if not command:
+            usage()
+        run(int(argv[1]), argv[2], command)
+    else:
+        usage()
+
+
+main(sys.argv[1:])

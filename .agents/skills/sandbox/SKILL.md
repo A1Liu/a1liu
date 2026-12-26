@@ -46,15 +46,29 @@ usage. Inside:
 - Nix runs installed tools, but cannot evaluate or build: its store and
   database are read-only.
 - It has its own process, IPC and user namespaces, so it cannot see or signal
-  the user's processes. It shares the network.
+  the user's processes.
+- Network: its own namespace, with only loopback, so DNS does not resolve and
+  abstract Unix sockets are its own. `wrap` runs `scripts/proxy` outside, and
+  the proxy variables point clients at it through a socket. It tunnels HTTPS
+  `CONNECT` to the hosts in `SANDBOX_HOSTS`, split by spaces: a name covers
+  its subdomains, on port 443 unless written `<host>:<port>`. It refuses
+  other hosts, other ports and plain HTTP. The default covers Claude's API,
+  login and Remote Control (`anthropic.com`, `claude.ai`, `claude.com`),
+  GitHub and the npm registry, which bun uses too, and leaves out telemetry
+  hosts. `SANDBOX_HOSTS='*'` shares the host network instead. The list limits
+  where data can go, not what: with `PERSONAL_ACCESS_TOKEN`, a child can
+  still push to or create anything that token allows on GitHub.
 
 ## Not here yet
 
 Each of these is its own change:
 
-- A private network with a host allow-list: the wrapped process shares the
-  host network, so it reaches any host, and abstract Unix sockets stay
-  reachable.
+- Cross-session messages: `SendMessage` from inside reaches no session.
+  `/run/user/<uid>` and so the session sockets are hidden. Binding them would
+  not be enough: a session publishes its inbox key in its config dir's
+  `sessions/`, and refuses senders from another config dir. Each child is
+  pid 2 in its namespace, so its default socket names would collide too;
+  `claude --messaging-socket-path` can name its own.
 - Token scoping: `PERSONAL_ACCESS_TOKEN` reaches every child unscoped, and
   repos that need another token, such as `NYCDSA_ACCESS_TOKEN`, get none.
 - Memory caps: a per-session cgroup limit.

@@ -6,6 +6,8 @@ usage() {
   exit 2
 }
 
+here=$(cd "$(dirname "$0")" && pwd)
+hosts=${SANDBOX_HOSTS:-anthropic.com claude.ai claude.com github.com githubusercontent.com registry.npmjs.org}
 bwrap=$(command -v bwrap || echo "$HOME/.nix-profile/bin/bwrap")
 [ -x "$bwrap" ] || { echo "no bwrap: install bubblewrap" >&2; exit 1; }
 [ "$(cat /proc/sys/dev/tty/legacy_tiocsti 2>/dev/null)" = 0 ] \
@@ -16,7 +18,7 @@ args=(
   --dev /dev
   --proc /proc
   --tmpfs /tmp
-  --unshare-all --share-net
+  --unshare-all
   --die-with-parent
 )
 
@@ -71,8 +73,13 @@ onboard() {
   fi
 }
 
+cleanup() {
+  kill ${refresher:+"$refresher"} ${proxy:+"$proxy"} 2>/dev/null || true
+  [ -z "${proxy_dir:-}" ] || { rm -f "$proxy_dir/socket" "$proxy_dir/log"; rmdir "$proxy_dir"; }
+}
+
 child() {
-  local repo worktree config cache common gitdir back command real name var kept
+  local repo worktree config cache common gitdir back command real name var kept allowed proxied=()
   repo=$(realpath -e "$1") worktree=$(realpath -e "$2") config=$(realpath -m "$3")
   if ! common=$(timeout 5 git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
     || ! gitdir=$(timeout 5 git -C "$worktree" rev-parse --absolute-git-dir); then
@@ -141,6 +148,28 @@ child() {
   done
   bind --bind "$gitdir"
 
+  if [ "$hosts" = "*" ]; then
+    args+=(--share-net)
+  else
+    trap cleanup EXIT
+    proxy_dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/sandbox-proxy.XXXXXX")
+    read -ra allowed <<<"$hosts"
+    "$here/proxy" serve "$proxy_dir/socket" "${allowed[@]}" </dev/null >/dev/null 2>"$proxy_dir/log" &
+    proxy=$!
+    for _ in $(seq 50); do
+      [ ! -S "$proxy_dir/socket" ] || break
+      kill -0 "$proxy" 2>/dev/null || break
+      sleep 0.1
+    done
+    [ -S "$proxy_dir/socket" ] || { echo "the network proxy did not start: $(cat "$proxy_dir/log")" >&2; exit 1; }
+    args+=(--ro-bind "$here/proxy" /tmp/.proxy --bind "$proxy_dir/socket" /tmp/.proxy.socket)
+    for var in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy; do
+      args+=(--setenv "$var" http://127.0.0.1:3128)
+    done
+    args+=(--setenv NO_PROXY "localhost,127.0.0.1,::1" --setenv no_proxy "localhost,127.0.0.1,::1" --setenv NODE_USE_ENV_PROXY 1)
+    proxied=(/tmp/.proxy run 3128 /tmp/.proxy.socket --)
+  fi
+
   seed "$config"
   onboard "$config"
   (
@@ -155,7 +184,7 @@ child() {
     done
   ) &
   refresher=$!
-  trap 'kill "$refresher" 2>/dev/null' EXIT
+  trap cleanup EXIT
   (
     drop=()
     while IFS= read -r -d '' var; do
@@ -171,7 +200,7 @@ child() {
       --setenv npm_config_cache "$cache/npm" \
       --setenv npm_config_store_dir "$cache/pnpm-store" \
       --setenv DISABLE_AUTOUPDATER 1 \
-      -- "$@"
+      -- "${proxied[@]}" "$@"
   )
 }
 

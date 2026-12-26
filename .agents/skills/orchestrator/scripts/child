@@ -157,7 +157,7 @@ else
   set -- --session-id "$CHILD_ID" "$(cat "$CHILD_PROMPT")"
 fi
 claude=("$HOME/.local/bin/claude")
-[ -z "$CHILD_JAIL" ] || claude=("$CHILD_WRAP" child "$CHILD_REPO" "$PWD" "$CHILD_JAIL" -- "${claude[@]}")
+[ -z "$CHILD_JAIL" ] || claude=(env "SANDBOX_HOSTS=$CHILD_HOSTS" "$CHILD_WRAP" child "$CHILD_REPO" "$PWD" "$CHILD_JAIL" -- "${claude[@]}")
 "${claude[@]}" --remote-control "$CHILD_NAME" --permission-mode auto "$@"
 exec zsh
 EOS
@@ -169,12 +169,35 @@ running_children() {
   done | awk -v skip="$orchestrator" '$1 != skip && $2 != "zsh" && ($2 != "bash" || $3 != "")' | wc -l
 }
 
+setting() {
+  local value
+  if ! value=$("$here/tasks" "$scope" kv get "$1" 2>&1); then
+    [ "$value" = "$1 (not set)" ] && return 0
+    echo "cannot read $1: $value" >&2
+    exit 1
+  fi
+  echo "$value"
+}
+
+allowed_hosts() {
+  local value entry entries
+  value=$(setting child-hosts) || exit 1
+  [ "$value" != "*" ] || { echo "*"; return; }
+  read -ra entries <<<"$value"
+  for entry in "${entries[@]}"; do
+    [[ "$entry" =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]] \
+      || { echo "child-hosts has $entry: list host names or host:port split by spaces, or set it to * alone" >&2; exit 1; }
+  done
+  echo "${entries[*]}"
+}
+
 admit() {
   exec 9> "$HOME/.local/share/orchestrator/.child.lock"
   flock 9
-  if [ "$name" != "$orchestrator" ] && (( $(running_children) >= 2 )); then
-    echo "wait: two children already running" >&2
-    exit 1
+  hosts=""
+  if [ "$name" != "$orchestrator" ]; then
+    (( $(running_children) < 2 )) || { echo "wait: two children already running" >&2; exit 1; }
+    hosts=$(allowed_hosts)
   fi
   "$here/admit" >/dev/null
 }
@@ -245,11 +268,8 @@ has_transcript() {
 sandbox() {
   local value
   [ "$name" != "$orchestrator" ] || return 0
-  if ! value=$("$here/tasks" "$scope" kv get sandbox 2>&1); then
-    [ "$value" = "sandbox (not set)" ] && return 0
-    echo "cannot read the sandbox setting: $value" >&2
-    exit 1
-  fi
+  value=$(setting sandbox) || exit 1
+  [ -n "$value" ] || return 0
   [ "$value" = on ] || { echo "the sandbox setting is $value: set it to on, or clear it" >&2; exit 1; }
   jail_dir
 }
@@ -261,6 +281,7 @@ launch() {
   tmux new-window -d -t "$tmux_session:" -n "$name" -c "$run" \
     -e "CHILD_MODE=$mode" -e "CHILD_NAME=$label" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
     -e "CHILD_JAIL=$jail" -e "CHILD_REPO=$dir" -e "CHILD_WRAP=$here/../../sandbox/scripts/wrap" \
+    -e "CHILD_HOSTS=$hosts" \
     zsh -ic "$run_claude" 9>&-
   [ -z "$jail" ] || tmux set-option -w -t "$(target "$name")" @claude_home "$jail"
   link "$name"

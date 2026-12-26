@@ -26,6 +26,9 @@ store, prompts or windows. Memory and the two-child limit are shared by every
 scope, and `scripts/child` enforces both. Your own window, `orchestrator`,
 does not count as a child.
 
+A sandboxed child reaches only the hosts in kv `child-hosts`, or the sandbox
+skill's default when unset: add a repo's own services there.
+
 ## Rules
 
 - Tasks live outside every repo. Never copy task text into a repo: this one is
