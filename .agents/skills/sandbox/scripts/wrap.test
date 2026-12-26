@@ -56,7 +56,7 @@ echo "other_cache=$(t "test -e $HOME/.cache/claude-children/s/other/f")"
 echo "pat=${PERSONAL_ACCESS_TOKEN:-} mapped=${TEST_ACCESS_TOKEN:-} gh=$GH_TOKEN github=${GITHUB_TOKEN:-} fn=$(env | grep -c '^BASH_FUNC' || true)"
 EOF
 )
-proxies=$(find "${XDG_RUNTIME_DIR:-/tmp}" -maxdepth 1 -name 'sandbox-proxy.*' 2>/dev/null | sort)
+proxies=$(find "${XDG_RUNTIME_DIR:-/tmp}" -maxdepth 1 -name 'sandbox-run.*' 2>/dev/null | sort)
 linked=$({ find /etc -maxdepth 3 -type l -exec readlink -f {} + 2>/dev/null || true; } | while read -r f; do
   [[ "$f" != /run/* ]] || [ ! -f "$f" ] || echo "$f"
 done | sort -u | tr '\n' ' ')
@@ -67,9 +67,9 @@ for want in ssh=no zshrc=no other_repo=no commit=yes store_config=no store_hooks
 done
 
 check "refuses an unset token" "$(env -u TEST_ACCESS_TOKEN "$wrap" child "$HOME/code/r" "$worktree" "$config" -- /bin/true 2>&1 >/dev/null)" \
-  "no GitHub token for this repo: TEST_ACCESS_TOKEN is unset or empty"
+  "no GitHub token: TEST_ACCESS_TOKEN is unset or empty"
 check "refuses a name not ending in _ACCESS_TOKEN" "$(SANDBOX_TOKEN_VAR=HOSTNAME jail /bin/true 2>&1 >/dev/null)" \
-  "SANDBOX_TOKEN_VAR is HOSTNAME: name a variable ending in _ACCESS_TOKEN"
+  "HOSTNAME is not a token name: name a variable ending in _ACCESS_TOKEN"
 check "no mapping, no token" "$(SANDBOX_TOKEN_VAR='' GH_TOKEN=G0 PERSONAL_ACCESS_TOKEN=P1 jail /bin/sh -c "echo \"\${GH_TOKEN-unset} \${PERSONAL_ACCESS_TOKEN-unset}\"")" "unset unset"
 check "defaults to PERSONAL_ACCESS_TOKEN" "$(env -u SANDBOX_TOKEN_VAR PERSONAL_ACCESS_TOKEN=P2 "$wrap" child "$HOME/code/r" "$worktree" "$config" -- printenv GH_TOKEN)" P2
 check "exit status passes through" "$(jail /bin/sh -c 'exit 7' && echo 0 || echo $?)" 7
@@ -166,7 +166,52 @@ kill "$listener" 2>/dev/null || true
 check "* shares the host network" "$(SANDBOX_HOSTS='*' jail curl -s -m 5 "http://127.0.0.1:$port/page")" served
 check "* among hosts refuses to start" "$(SANDBOX_HOSTS='github.com *' jail /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused
 check "a bad host refuses to start" "$(SANDBOX_HOSTS='a:b' jail /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused
-check "the proxy leaves nothing behind" "$(find "${XDG_RUNTIME_DIR:-/tmp}" -maxdepth 1 -name 'sandbox-proxy.*' 2>/dev/null | sort)" "$proxies"
+check "the proxy leaves nothing behind" "$(find "${XDG_RUNTIME_DIR:-/tmp}" -maxdepth 1 -name 'sandbox-run.*' 2>/dev/null | sort)" "$proxies"
+
+orchestrators="$HOME/.local/share/orchestrator"
+mkdir -p "$orchestrators/s/.beads" "$orchestrators/s/prompts" "$orchestrators/o/.beads" "$orchestrators/.triggers/o"
+echo "{}" >"$orchestrators/s/.beads/config.yaml"
+echo other >"$orchestrators/.triggers/o/t1"
+echo readme >"$HOME/code/r/README"
+git -C "$HOME/code/o" remote add origin https://user:stand-in@example.invalid/o.git
+mkdir "$root/bin"
+broker="$root/bin/broker"
+cp "$(dirname "$0")/../../orchestrator/scripts/broker" "$broker"
+printf '#!/bin/sh\necho "{\\"sandbox\\": \\"on\\"}"\n' >"$root/bin/tasks"
+printf '#!/bin/sh\necho "child $*"\n' >"$root/bin/child"
+chmod +x "$root/bin/tasks" "$root/bin/child"
+orchestrator_probe=$(cat <<'EOF'
+t() { if sh -c "$1" >/dev/null 2>&1; then echo yes; else echo no; fi; }
+o="$HOME/.local/share/orchestrator"
+echo "store=$(t "touch $o/s/x $o/s/prompts/x")"
+echo "other_scope=$(t "test -e $o/o")"
+echo "own_trigger=$(t "touch $o/.triggers/s/t2")"
+echo "other_trigger=$(t "test -r $o/.triggers/o/t1")$(t "touch $o/.triggers/o/t2")"
+echo "checkout=$(t "test -r $HOME/code/r/README")$(t "touch $HOME/code/r/x")"
+echo "git_store=$(t "git -C $HOME/code/o log -1")$(t "touch $HOME/code/o/.git/x")"
+echo "working_tree=$(t "test -e $HOME/code/o/private")"
+echo "git_config=$(t "test -s $HOME/code/r/.git/config")$(t "grep -q stand-in $HOME/code/o/.git/config")$(t "git -C $HOME/code/o remote get-url origin | grep -qx https://example.invalid/o.git")"
+echo "bd_hooks=$(t "touch $o/s/.beads/hooks/on_update")$(t "touch $o/s/.beads/config.yaml")"
+echo "worktrees=$(t "test -e $HOME/code/r-worktrees/s")"
+echo "tokens=${A_ACCESS_TOKEN:-} ${B_ACCESS_TOKEN:-} ${GH_TOKEN:-} ${PERSONAL_ACCESS_TOKEN:-}"
+echo "broker=$("$BROKER" call "$ORCHESTRATOR_BROKER" o link r 2>&1)"
+EOF
+)
+out=$(cd "$HOME/code/r" && A_ACCESS_TOKEN=A1 B_ACCESS_TOKEN=B1 PERSONAL_ACCESS_TOKEN=P1 \
+  SANDBOX_TOKEN_VARS="A_ACCESS_TOKEN B_ACCESS_TOKEN" SANDBOX_BROKER="$broker" \
+  "$wrap" orchestrator s "$HOME/code/r" "$HOME/.local/share/claude-children/s/orchestrator" -- \
+  env BROKER="$broker" /bin/sh -c "$orchestrator_probe")
+for want in store=yes other_scope=no own_trigger=yes other_trigger=yesno checkout=yesno git_store=yesno \
+  working_tree=no git_config=yesnoyes bd_hooks=nono worktrees=no "tokens=A1 B1 A1 " "broker=broker: this orchestrator owns only scope s"; do
+  check "orchestrator: ${want%%=*}" "$(grep -x "${want%%=*}=.*" <<<"$out" || true)" "$want"
+done
+check "orchestrator: refuses an unset token" \
+  "$(SANDBOX_TOKEN_VARS=C_ACCESS_TOKEN "$wrap" orchestrator s "$HOME/code/r" "$HOME/.local/share/claude-children/s/orchestrator" -- /bin/true 2>&1)" \
+  "no GitHub token: C_ACCESS_TOKEN is unset or empty"
+check "orchestrator: refuses a worktree as checkout" \
+  "$(A_ACCESS_TOKEN=A1 SANDBOX_TOKEN_VARS=A_ACCESS_TOKEN "$wrap" orchestrator s "$worktree" "$HOME/.local/share/claude-children/s/orchestrator" -- /bin/true 2>&1)" \
+  "not a repo's main checkout: $worktree"
+check "orchestrator: the broker stops with it" "$(find "${XDG_RUNTIME_DIR:-/tmp}" -maxdepth 1 -name 'sandbox-run.*' 2>/dev/null | sort)" "$proxies"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"

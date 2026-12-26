@@ -2,7 +2,10 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: wrap child <repo> <worktree> <config dir> [--] <command> [<arg>]..." >&2
+  cat >&2 <<'EOF'
+usage: wrap child <repo> <worktree> <config dir> [--] <command> [<arg>]...
+       wrap orchestrator <scope> <checkout> <config dir> [--] <command> [<arg>]...
+EOF
   exit 2
 }
 
@@ -13,6 +16,8 @@ bwrap=$(command -v bwrap || echo "$HOME/.nix-profile/bin/bwrap")
 [ "$(cat /proc/sys/dev/tty/legacy_tiocsti 2>/dev/null)" = 0 ] \
   || { echo "TIOCSTI is on, so a wrapped command could type into its terminal: set sysctl dev.tty.legacy_tiocsti=0" >&2; exit 1; }
 uid=$(id -u)
+declare -A passed=()
+token_names=() proxied=()
 args=(
   --ro-bind / /
   --dev /dev
@@ -74,45 +79,37 @@ onboard() {
 }
 
 cleanup() {
-  kill ${refresher:+"$refresher"} ${proxy:+"$proxy"} 2>/dev/null || true
-  [ -z "${proxy_dir:-}" ] || { rm -f "$proxy_dir/socket" "$proxy_dir/log"; rmdir "$proxy_dir"; }
+  kill ${refresher:+"$refresher"} ${proxy:+"$proxy"} ${broker:+"$broker"} 2>/dev/null || true
+  [ -z "${run_dir:-}" ] || rm -rf -- "$run_dir"
 }
 
-child() {
-  local repo worktree config cache common gitdir back command real target token name var kept allowed proxied=()
-  repo=$(realpath -e "$1") worktree=$(realpath -e "$2") config=$(realpath -m "$3")
-  if ! common=$(timeout 5 git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
-    || ! gitdir=$(timeout 5 git -C "$worktree" rev-parse --absolute-git-dir); then
-    echo "not a git worktree: $2" >&2
-    exit 1
-  fi
-  common=$(realpath -e "$common") gitdir=$(realpath -e "$gitdir")
-  [ "$common" = "$repo/.git" ] || { echo "$2 is not a worktree of $1" >&2; exit 1; }
-  [ "$gitdir" = "$common/worktrees/$(basename "$worktree")" ] \
-    || { echo "not the linked worktree $common/worktrees/$(basename "$worktree"): $2" >&2; exit 1; }
-  back=$(timeout 5 head -c 4096 "$gitdir/gitdir" 2>/dev/null) || back=""
-  back=$(realpath -m -- "${back:-/}")
-  [ "$back" = "$worktree/.git" ] || { echo "$gitdir belongs to another worktree than $2" >&2; exit 1; }
-  shift 3
+serve() {
+  local into="$1" socket="$2" log
+  shift 2
+  log="$run_dir/$(basename "$1").log"
+  "$@" </dev/null >/dev/null 2>"$log" &
+  printf -v "$into" %s "$!"
+  for _ in $(seq 50); do
+    [ ! -S "$socket" ] || break
+    kill -0 "${!into}" 2>/dev/null || break
+    sleep 0.1
+  done
+  [ -S "$socket" ] || { echo "$(basename "$1") did not start: $(cat "$log")" >&2; exit 1; }
+}
+
+prepare() {
+  local real target path name var
+  config=$(realpath -m "$1")
   cache=${config#"$HOME/.local/share/claude-children/"}
   [ "$cache" != "$config" ] || cache=$(basename "$config")
   cache="$HOME/.cache/claude-children/$cache"
-  [ "${1:-}" != -- ] || shift
-  [ $# -ge 1 ] || usage
-  command=$(command -v "$1") || { echo "no command $1" >&2; exit 1; }
-  local -A passed=()
+  command=$(command -v "$2") || { echo "no command $2" >&2; exit 1; }
   for var in PATH HOME USER LOGNAME SHELL HOSTNAME TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION \
     LANG LC_ALL LC_CTYPE TZ LS_COLORS EDITOR VISUAL GIT_EDITOR NODE_OPTIONS COREPACK_ENABLE_AUTO_PIN \
     NIX_PROFILES NIX_PATH NIX_SSL_CERT_FILE SSL_CERT_FILE LOCALE_ARCHIVE XDG_DATA_DIRS GH_TOKEN; do
     passed[$var]=1
   done
   real=$(readlink -f "$command")
-  token=${SANDBOX_TOKEN_VAR-PERSONAL_ACCESS_TOKEN}
-  if [ -n "$token" ]; then
-    [[ "$token" =~ ^[A-Z][A-Z0-9_]*_ACCESS_TOKEN$ ]] \
-      || { echo "SANDBOX_TOKEN_VAR is $token: name a variable ending in _ACCESS_TOKEN" >&2; exit 1; }
-    [ -n "$(printenv -- "$token")" ] || { echo "no GitHub token for this repo: $token is unset or empty" >&2; exit 1; }
-  fi
 
   mkdir -p "$HOME/.local/share/claude-children"
   chmod 700 "$HOME/.local/share/claude-children"
@@ -149,37 +146,38 @@ child() {
     args+=(--ro-bind "$(readlink -f "$HOME/.claude/$name")" "$config/$name")
   done
   bind --bind "$cache"
+  trap cleanup EXIT
+  run_dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/sandbox-run.XXXXXX")
+}
 
-  bind --bind "$worktree"
-  bind --bind "$common"
-  mkdir -p "$common/hooks" "$common/info" "$common/modules"
-  for name in config HEAD hooks info modules worktrees; do
-    bind --ro-bind "$common/$name"
+tokens() {
+  local name
+  for name in "$@"; do
+    [[ "$name" =~ ^[A-Z][A-Z0-9_]*_ACCESS_TOKEN$ ]] \
+      || { echo "$name is not a token name: name a variable ending in _ACCESS_TOKEN" >&2; exit 1; }
+    [ -n "$(printenv -- "$name")" ] || { echo "no GitHub token: $name is unset or empty" >&2; exit 1; }
   done
-  bind --bind "$gitdir"
+}
 
+network() {
+  local allowed
   if [ "$hosts" = "*" ]; then
     args+=(--share-net)
-  else
-    trap cleanup EXIT
-    proxy_dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/sandbox-proxy.XXXXXX")
-    read -ra allowed <<<"$hosts"
-    "$here/proxy" serve "$proxy_dir/socket" "${allowed[@]}" </dev/null >/dev/null 2>"$proxy_dir/log" &
-    proxy=$!
-    for _ in $(seq 50); do
-      [ ! -S "$proxy_dir/socket" ] || break
-      kill -0 "$proxy" 2>/dev/null || break
-      sleep 0.1
-    done
-    [ -S "$proxy_dir/socket" ] || { echo "the network proxy did not start: $(cat "$proxy_dir/log")" >&2; exit 1; }
-    args+=(--ro-bind "$here/proxy" /tmp/.proxy --bind "$proxy_dir/socket" /tmp/.proxy.socket)
-    for var in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy; do
-      args+=(--setenv "$var" http://127.0.0.1:3128)
-    done
-    args+=(--setenv NO_PROXY "localhost,127.0.0.1,::1" --setenv no_proxy "localhost,127.0.0.1,::1" --setenv NODE_USE_ENV_PROXY 1)
-    proxied=(/tmp/.proxy run 3128 /tmp/.proxy.socket --)
+    return
   fi
+  read -ra allowed <<<"$hosts"
+  serve proxy "$run_dir/proxy.socket" "$here/proxy" serve "$run_dir/proxy.socket" "${allowed[@]}"
+  args+=(--ro-bind "$here/proxy" /tmp/.proxy --bind "$run_dir/proxy.socket" /tmp/.proxy.socket)
+  for var in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy; do
+    args+=(--setenv "$var" http://127.0.0.1:3128)
+  done
+  args+=(--setenv NO_PROXY "localhost,127.0.0.1,::1" --setenv no_proxy "localhost,127.0.0.1,::1" --setenv NODE_USE_ENV_PROXY 1)
+  proxied=(/tmp/.proxy run 3128 /tmp/.proxy.socket --)
+}
 
+launch() {
+  local dir="$1"
+  shift
   seed "$config"
   onboard "$config"
   (
@@ -194,16 +192,15 @@ child() {
     done
   ) &
   refresher=$!
-  trap cleanup EXIT
   (
     drop=()
-    if [ -n "$token" ]; then GH_TOKEN=$(printenv -- "$token"); export GH_TOKEN; else unset GH_TOKEN; fi
+    if [ ${#token_names[@]} -gt 0 ]; then GH_TOKEN=$(printenv -- "${token_names[0]}"); export GH_TOKEN; else unset GH_TOKEN; fi
     while IFS= read -r -d '' var; do
       var=${var%%=*}
       [ -n "${passed[$var]:-}" ] || drop+=(-u "$var")
     done < <(env -0)
     exec env "${drop[@]}" "$bwrap" "${args[@]}" \
-      --chdir "$worktree" \
+      --chdir "$dir" \
       --setenv XDG_RUNTIME_DIR "/run/user/$uid" \
       --setenv CLAUDE_CONFIG_DIR "$config" \
       --setenv XDG_CACHE_HOME "$cache" \
@@ -214,7 +211,90 @@ child() {
   )
 }
 
+child() {
+  local repo worktree common gitdir back name
+  repo=$(realpath -e "$1") worktree=$(realpath -e "$2")
+  if ! common=$(timeout 5 git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
+    || ! gitdir=$(timeout 5 git -C "$worktree" rev-parse --absolute-git-dir); then
+    echo "not a git worktree: $2" >&2
+    exit 1
+  fi
+  common=$(realpath -e "$common") gitdir=$(realpath -e "$gitdir")
+  [ "$common" = "$repo/.git" ] || { echo "$2 is not a worktree of $1" >&2; exit 1; }
+  [ "$gitdir" = "$common/worktrees/$(basename "$worktree")" ] \
+    || { echo "not the linked worktree $common/worktrees/$(basename "$worktree"): $2" >&2; exit 1; }
+  back=$(timeout 5 head -c 4096 "$gitdir/gitdir" 2>/dev/null) || back=""
+  back=$(realpath -m -- "${back:-/}")
+  [ "$back" = "$worktree/.git" ] || { echo "$gitdir belongs to another worktree than $2" >&2; exit 1; }
+  shift 2
+  [ "${2:-}" != -- ] || set -- "$1" "${@:3}"
+  [ $# -ge 2 ] || usage
+  read -ra token_names <<<"${SANDBOX_TOKEN_VAR-PERSONAL_ACCESS_TOKEN}"
+  [ ${#token_names[@]} -le 1 ] || { echo "SANDBOX_TOKEN_VAR names one variable" >&2; exit 1; }
+  tokens "${token_names[@]}"
+  prepare "$1" "$2"
+  shift
+
+  bind --bind "$worktree"
+  bind --bind "$common"
+  mkdir -p "$common/hooks" "$common/info" "$common/modules"
+  for name in config HEAD hooks info modules worktrees; do
+    bind --ro-bind "$common/$name"
+  done
+  bind --bind "$gitdir"
+  network
+  launch "$worktree" "$@"
+}
+
+orchestrator() {
+  local scope="$1" checkout store triggers repo name redacted
+  [[ "$scope" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] || { echo "bad scope: $scope" >&2; exit 1; }
+  store="$HOME/.local/share/orchestrator/$scope" triggers="$HOME/.local/share/orchestrator/.triggers"
+  [ -d "$store/.beads" ] || { echo "no scope $scope" >&2; exit 1; }
+  checkout=$(realpath -e "$2")
+  [ "$(timeout 5 git -C "$checkout" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$checkout/.git" ] \
+    || { echo "not a repo's main checkout: $2" >&2; exit 1; }
+  shift 2
+  [ "${2:-}" != -- ] || set -- "$1" "${@:3}"
+  [ $# -ge 2 ] || usage
+  read -ra token_names <<<"${SANDBOX_TOKEN_VARS-PERSONAL_ACCESS_TOKEN}"
+  tokens "${token_names[@]}"
+  prepare "$1" "$2"
+  shift
+  for name in "${token_names[@]}"; do
+    passed[$name]=1
+  done
+
+  bind --bind "$store"
+  for name in hooks config.yaml metadata.json; do
+    [ ! -L "$store/.beads/$name" ] || { echo "$store/.beads/$name is a symlink: replace it with a file" >&2; exit 1; }
+  done
+  mkdir -p "$store/.beads/hooks"
+  for name in hooks config.yaml metadata.json; do
+    [ ! -e "$store/.beads/$name" ] || bind --ro-bind "$store/.beads/$name"
+  done
+  mkdir -p "$triggers/$scope"
+  bind --ro-bind "$triggers"
+  bind --bind "$triggers/$scope"
+  while IFS= read -r repo; do
+    bind --ro-bind "$repo"
+    grep -qsiE '://[^/[:space:]]+@|extraheader|password|token' "$repo/config" || continue
+    redacted=$(mktemp "$run_dir/gitconfig.XXXXXX")
+    sed -E 's#://[^/[:space:]]+@#://#g; /extraheader|password|token/Id' "$repo/config" >"$redacted"
+    args+=(--ro-bind "$redacted" "$repo/config")
+  done < <(find "$HOME/code" -maxdepth 4 \( -name node_modules -o -name '*-worktrees' \) -prune \
+    -o -name .git -type d -print -prune 2>/dev/null)
+  bind --ro-bind "$checkout"
+  if [ -n "${SANDBOX_BROKER:-}" ]; then
+    serve broker "$run_dir/broker.socket" "$SANDBOX_BROKER" serve "$scope" "$run_dir/broker.socket"
+    args+=(--bind "$run_dir/broker.socket" /tmp/.broker.socket --setenv ORCHESTRATOR_BROKER /tmp/.broker.socket)
+  fi
+  network
+  launch "$checkout" "$@"
+}
+
 case "${1:-}" in
   child) [ $# -ge 5 ] || usage; shift; child "$@" ;;
+  orchestrator) [ $# -ge 5 ] || usage; shift; orchestrator "$@" ;;
   *) usage ;;
 esac

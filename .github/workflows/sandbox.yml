@@ -6,6 +6,8 @@ on:
       - .agents/skills/sandbox/**
       - .agents/skills/orchestrator/scripts/child
       - .agents/skills/orchestrator/scripts/capped*
+      - .agents/skills/orchestrator/scripts/broker*
+      - .agents/skills/orchestrator/scripts/trigger
       - .github/workflows/sandbox.yml
   workflow_dispatch:
 
@@ -29,7 +31,11 @@ jobs:
         run: |
           shellcheck .agents/skills/sandbox/scripts/wrap .agents/skills/sandbox/scripts/wrap.test \
             .agents/skills/orchestrator/scripts/child .agents/skills/orchestrator/scripts/capped \
-            .agents/skills/orchestrator/scripts/capped.test
+            .agents/skills/orchestrator/scripts/capped.test .agents/skills/orchestrator/scripts/broker.test \
+            .agents/skills/orchestrator/scripts/trigger
+
+      - name: Test broker
+        run: .agents/skills/orchestrator/scripts/broker.test
 
       - name: Test wrap
         run: .agents/skills/sandbox/scripts/wrap.test

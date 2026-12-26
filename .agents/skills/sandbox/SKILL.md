@@ -6,7 +6,8 @@ description: Run a whole Claude session in bubblewrap, limited to one git worktr
 # Sandbox
 
 `scripts/wrap child` runs a command, such as `claude`, in bubblewrap for one
-linked worktree of one repo. `scripts/` is this skill's `scripts/`, at
+linked worktree of one repo. `scripts/wrap orchestrator` runs an orchestrator
+for one scope; see the end. `scripts/` is this skill's `scripts/`, at
 `.agents/skills/sandbox/scripts/` in this repo. Run `scripts/wrap` for its
 usage. Inside:
 
@@ -76,5 +77,24 @@ Each of these is its own change:
   `claude --messaging-socket-path` can name its own.
 - Memory caps: a per-session cgroup limit.
 - A scope's own store for bare `bd`.
-- An orchestrator mode. A wrapped orchestrator cannot reach tmux, so it needs
-  a way to start and stop children from inside the sandbox first.
+
+## Orchestrator
+
+`wrap orchestrator <scope> <checkout> <config dir>` shares the home, `/run`,
+environment, login and network rules above. In place of a worktree it gets:
+
+- Writable: the scope's store and prompts,
+  `~/.local/share/orchestrator/<scope>/`, except the store's `.beads/hooks`,
+  `config.yaml` and `metadata.json`, and its trigger records,
+  `~/.local/share/orchestrator/.triggers/<scope>/`.
+- Read-only: the whole checkout it runs from, untracked files included, the
+  other scopes' trigger records, and the git store of each repo under
+  `~/code`, but not their working trees. A git config with credentials in a
+  URL or a header shows redacted. Other scopes' stores and the worktrees are
+  hidden.
+- Tokens: each variable in `SANDBOX_TOKEN_VARS`, by name, and the first as
+  `GH_TOKEN`.
+- `SANDBOX_BROKER`: a command `wrap` serves next to the jail as `<command>
+  serve <scope> <socket>`, reachable inside at `ORCHESTRATOR_BROKER`. The
+  orchestrator skill's `scripts/broker` runs `scripts/child` on the host for
+  that scope only.

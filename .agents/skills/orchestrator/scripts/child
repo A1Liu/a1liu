@@ -16,6 +16,7 @@ EOF
   exit 2
 }
 
+[ -z "${ORCHESTRATOR_BROKER:-}" ] || [ $# -eq 0 ] || exec "$(dirname "$0")/broker" call "$ORCHESTRATOR_BROKER" "$@"
 [[ "${1:-}" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] || usage
 [ -d "$HOME/.local/share/orchestrator/$1/.beads" ] || { echo "no scope $1: see scope list, or scope new $1" >&2; exit 1; }
 scope="$1"
@@ -157,7 +158,11 @@ else
   set -- --session-id "$CHILD_ID" "$(cat "$CHILD_PROMPT")"
 fi
 claude=("$HOME/.local/bin/claude")
-[ -z "$CHILD_JAIL" ] || claude=(env "SANDBOX_HOSTS=$CHILD_HOSTS" "SANDBOX_TOKEN_VAR=$CHILD_TOKEN_VAR" "$CHILD_WRAP" child "$CHILD_REPO" "$PWD" "$CHILD_JAIL" -- "${claude[@]}")
+if [ -n "$CHILD_JAIL" ] && [ -n "$CHILD_SCOPE" ]; then
+  claude=(env "SANDBOX_TOKEN_VARS=$CHILD_TOKEN_VAR" "SANDBOX_BROKER=$CHILD_BROKER" "$CHILD_WRAP" orchestrator "$CHILD_SCOPE" "$CHILD_REPO" "$CHILD_JAIL" -- "${claude[@]}")
+elif [ -n "$CHILD_JAIL" ]; then
+  claude=(env "SANDBOX_HOSTS=$CHILD_HOSTS" "SANDBOX_TOKEN_VAR=$CHILD_TOKEN_VAR" "$CHILD_WRAP" child "$CHILD_REPO" "$PWD" "$CHILD_JAIL" -- "${claude[@]}")
+fi
 [ -z "$CHILD_MEMORY" ] || claude=("$CHILD_CAPPED" "$CHILD_MEMORY" "$CHILD_TASKS" -- "${claude[@]}")
 "${claude[@]}" --remote-control "$CHILD_NAME" --permission-mode auto "$@"
 exec zsh
@@ -172,6 +177,10 @@ running_children() {
 
 setting() {
   local value
+  if [ -n "${CHILD_PINNED:-}" ]; then
+    jq -er --arg key "$1" '.[$key] // "" | tostring' "$CHILD_PINNED" || { echo "cannot read $1 from $CHILD_PINNED" >&2; exit 1; }
+    return
+  fi
   if ! value=$("$here/tasks" "$scope" kv get "$1" 2>&1); then
     [ "$value" = "$1 (not set)" ] && return 0
     echo "cannot read $1: $value" >&2
@@ -200,6 +209,22 @@ allowed_hosts() {
   echo "${entries[*]}"
 }
 
+in_zsh() {
+  env -u "$1" zsh -ic "[ -n \"\${(P)1}\" ]" zsh "$1" </dev/null >/dev/null 2>&1
+}
+
+orchestrator_tokens() {
+  local value name names
+  value=$(setting orchestrator-tokens) || exit 1
+  read -ra names <<<"${value:-PERSONAL_ACCESS_TOKEN}"
+  for name in "${names[@]}"; do
+    [[ "$name" =~ ^[A-Z][A-Z0-9_]*_ACCESS_TOKEN$ ]] \
+      || { echo "orchestrator-tokens has $name: list variables ending in _ACCESS_TOKEN" >&2; exit 1; }
+    in_zsh "$name" || { echo "no GitHub token for the orchestrator: $name is unset or empty in zsh" >&2; exit 1; }
+  done
+  echo "${names[*]}"
+}
+
 token_var() {
   local url repo owner var
   url=$(git -C "$dir" config --get remote.origin.url) || url=""
@@ -216,7 +241,7 @@ token_var() {
   fi
   [[ "$var" =~ ^[A-Z][A-Z0-9_]*_ACCESS_TOKEN$ ]] \
     || { echo "the github-token setting for ${repo:-this repo} is $var: name a variable ending in _ACCESS_TOKEN" >&2; exit 1; }
-  env -u "$var" zsh -ic "[ -n \"\${(P)1}\" ]" zsh "$var" </dev/null >/dev/null 2>&1 \
+  in_zsh "$var" \
     || { echo "no GitHub token for ${repo:-this repo}: $var is unset or empty in zsh" >&2; exit 1; }
   echo "$var"
 }
@@ -230,7 +255,12 @@ admit() {
     memory=$(cap child-memory-mb 900)
     tasks=$(cap child-tasks 512)
     hosts=$(allowed_hosts)
-    [ -z "$(sandbox)" ] || token=$(token_var)
+  fi
+  jail=$(sandbox) || exit 1
+  if [ -n "$jail" ] && [ "$name" != "$orchestrator" ]; then
+    token=$(token_var)
+  elif [ -n "$jail" ]; then
+    token=$(orchestrator_tokens)
   fi
   "$here/admit" ${memory:+"$memory"} >/dev/null
 }
@@ -298,12 +328,16 @@ has_transcript() {
   [ -n "$(find "$1" -maxdepth 2 -name "$2.jsonl" -print -quit 2>/dev/null)" ]
 }
 
+setting_key() {
+  if [ "$name" = "$orchestrator" ]; then echo orchestrator-sandbox; else echo sandbox; fi
+}
+
 sandbox() {
-  local value
-  [ "$name" != "$orchestrator" ] || return 0
-  value=$(setting sandbox) || exit 1
+  local value key
+  key=$(setting_key)
+  value=$(setting "$key") || exit 1
   [ -n "$value" ] || return 0
-  [ "$value" = on ] || { echo "the sandbox setting is $value: set it to on, or clear it" >&2; exit 1; }
+  [ "$value" = on ] || { echo "the $key setting is $value: set it to on, or clear it" >&2; exit 1; }
   jail_dir
 }
 
@@ -315,17 +349,17 @@ launch() {
     -e "CHILD_MODE=$mode" -e "CHILD_NAME=$label" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
     -e "CHILD_JAIL=$jail" -e "CHILD_REPO=$dir" -e "CHILD_WRAP=$here/../../sandbox/scripts/wrap" \
     -e "CHILD_MEMORY=$memory" -e "CHILD_TASKS=$tasks" -e "CHILD_CAPPED=$here/capped" -e "CHILD_HOSTS=$hosts" -e "CHILD_TOKEN_VAR=$token" \
+    -e "CHILD_SCOPE=$([ "$name" != "$orchestrator" ] || echo "$scope")" -e "CHILD_BROKER=$here/broker" \
     zsh -ic "$run_claude" 9>&-
   [ -z "$jail" ] || tmux set-option -w -t "$(target "$name")" @claude_home "$jail"
   link "$name"
 }
 
 start() {
-  local id run="$dir" branch="$1" prompt="$2" jail changes
+  local id run="$dir" branch="$1" prompt="$2" changes
   [ -r "$prompt" ] || { echo "no prompt file $prompt" >&2; exit 1; }
   admit
   absent
-  jail=$(sandbox)
   if [ "$name" != "$orchestrator" ]; then
     [[ "$branch" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad task id: $branch" >&2; exit 1; }
     run=$(worktree)
@@ -377,17 +411,16 @@ handoff() {
 }
 
 resume() {
-  local run="$dir" id="${1:-}" from jail
+  local run="$dir" id="${1:-}" from
   if [ -z "$id" ]; then
     id=$("$here/tasks" "$scope" kv get "$key" 2>/dev/null) || id=""
     [ -n "$id" ] || { echo "no session recorded for $who: pass its id" >&2; exit 1; }
   fi
-  [[ "$id" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $id" >&2; exit 1; }
+  [[ "$id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || { echo "bad session id: $id" >&2; exit 1; }
   admit
   absent
-  jail=$(sandbox)
   ! live "$id" "$jail" || { echo "session $id is still running in another window: stop that window first" >&2; exit 1; }
-  if [ -n "$jail" ]; then
+  if [ -n "$jail" ] && [ "$name" != "$orchestrator" ]; then
     run=$(worktree)
   elif [ "$name" != "$orchestrator" ]; then
     from=$(session_dir "$id")
@@ -395,10 +428,10 @@ resume() {
   fi
   [ -d "$run" ] || { echo "no worktree $run" >&2; exit 1; }
   if [ -n "$jail" ] && has_transcript "$HOME/.claude/projects" "$id"; then
-    echo "session $id ran outside the sandbox: clear the sandbox setting to resume it" >&2
+    echo "session $id ran outside the sandbox: clear the $(setting_key) setting to resume it" >&2
     exit 1
   elif [ -z "$jail" ] && has_transcript "$(jail_dir)/projects" "$id"; then
-    echo "session $id ran in the sandbox: set the sandbox setting to on to resume it" >&2
+    echo "session $id ran in the sandbox: set the $(setting_key) setting to on to resume it" >&2
     exit 1
   fi
   record "$id"
