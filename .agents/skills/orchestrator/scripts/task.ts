@@ -42,16 +42,24 @@ export const metaSchema = z.looseObject({
 });
 export type Meta = z.output<typeof metaSchema>;
 
-export const taskSchema = z.object({
-  id: z.string(),
-  title: z.string(),
-  status: z.string(),
-  priority: z.number(),
-  created_at: z.string(),
-  labels: nullableStrings,
-  defer_until: z.string().nullish(),
-  metadata: metaSchema.catch(() => metaSchema.parse({})),
-});
+export const taskSchema = z
+  .object({
+    id: z.string(),
+    title: z.string(),
+    status: z.string(),
+    priority: z.number(),
+    created_at: z.string(),
+    labels: nullableStrings,
+    defer_until: z.string().nullish(),
+    metadata: metaSchema.catch(() => metaSchema.parse({})),
+  })
+  .superRefine(({ id, metadata: m }, ctx) => {
+    if (m.acceptWhen === undefined && m.prs.length + m.refs.length > 0)
+      ctx.addIssue({
+        code: "custom",
+        message: `${id} has PRs or refs but no valid acceptWhen`,
+      });
+  });
 export type Task = z.output<typeof taskSchema>;
 
 const blockedSchema = z.object({ id: z.string(), blocked_by: nullableStrings });
@@ -86,10 +94,8 @@ export function repoOf(task: Task): string | null {
 const isActive = (task: Task) =>
   ["in_progress", "hooked", "blocked"].includes(task.status);
 
-export function pending(task: Task): string[] | null {
-  const { acceptWhen } = task.metadata;
-  return acceptWhen === undefined ? null : Object.keys(acceptWhen);
-}
+export const pending = (task: Task) =>
+  Object.keys(task.metadata.acceptWhen ?? {});
 
 export const blockersOf = (blocked: Blocked[]) =>
   new Map(blocked.map((b) => [b.id, b.blocked_by]));
@@ -152,7 +158,7 @@ export function list(
     const blocks = tasks
       .filter((o) => (blockers.get(o.id) ?? []).includes(t.id))
       .map((o) => o.id);
-    const awaits = (pending(t) ?? []).filter((k) => k !== "allPrsMerged");
+    const awaits = pending(t).filter((k) => k !== "allPrsMerged");
     return [
       `- \`${t.id}\` ${t.title}`,
       ...(repo === null ? [] : [link(repo, repos[repo])]),
@@ -213,7 +219,7 @@ const isMerged = (pr: PrState) => pr.merged_at !== null;
 export function metBy(task: Task, prs: PrState[]): string[] {
   const merged = new Set(prs.filter(isMerged).map((pr) => pr.number));
   const settled = merged.size > 0 && prs.every((pr) => pr.state === "closed");
-  return (pending(task) ?? []).filter((key) => {
+  return pending(task).filter((key) => {
     if (key === "allPrsMerged") return settled;
     const n = prKey.exec(key)?.[1];
     return n !== undefined && merged.has(Number(n));
@@ -234,7 +240,7 @@ export function decideSync(task: Task, prs: PrState[]): SyncAction {
     meta.stuck === stuckReason(meta.closed);
   if (live.length === 0) {
     if (meta.refs.length > 0) return { kind: "none" };
-    const keys = pending(task) ?? [];
+    const keys = pending(task);
     const lost = closed.filter((n) => keys.includes(`pr${n.slice(1)}`));
     if (merged.length > 0 && lost.length === 0) {
       return meta.merged.join(" ") === merged.join(" ")
@@ -297,7 +303,9 @@ export class Store {
   }
 
   json<T extends z.ZodType>(schema: T, ...args: string[]): z.output<T> {
-    return schema.parse(JSON.parse(this.bd(...args, "--json")));
+    const parsed = schema.safeParse(JSON.parse(this.bd(...args, "--json")));
+    if (!parsed.success) fail(z.prettifyError(parsed.error));
+    return parsed.data;
   }
 
   update(id: string, { status, add, remove, unset, set }: Change): void {
@@ -408,7 +416,7 @@ function meet(
   met: string[],
   merged = task.metadata.merged
 ): Task | null {
-  const rest = (pending(task) ?? []).filter((k) => !met.includes(k));
+  const rest = pending(task).filter((k) => !met.includes(k));
   const acceptWhen = asCriteria(rest);
   const childWork = rest.length > 0 && rest.every((k) => prKey.test(k));
   store.update(task.id, {
@@ -425,17 +433,15 @@ function meet(
   return null;
 }
 
-function addCriteria(store: Store, task: Task, keys: string[]): void {
-  const acceptWhen = asCriteria(uniq([...(pending(task) ?? []), ...keys]));
-  store.update(task.id, { set: { acceptWhen } });
-}
+const withCriteria = (task: Task, keys: string[]) =>
+  asCriteria(uniq([...pending(task), ...keys]));
 
 function apply(store: Store, task: Task, action: SyncAction): void {
   const id = task.id;
   switch (action.kind) {
     case "await": {
       const merged = action.merged.join(" ");
-      const left = pending(task) ?? [];
+      const left = pending(task);
       store.update(id, {
         status: "in_progress",
         add: left.some((k) => prKey.test(k)) ? [] : [labels.user],
@@ -495,7 +501,7 @@ async function sync(store: Store): Promise<boolean> {
     }
     const met = metBy(task, prs);
     const merged = prs.filter(isMerged).map((pr) => `#${pr.number}`);
-    const done = met.length > 0 || pending(task)?.length === 0;
+    const done = met.length > 0 || pending(task).length === 0;
     const left = done ? meet(store, task, met, merged) : task;
     if (left !== null) apply(store, left, decideSync(left, prs));
   }
@@ -509,14 +515,18 @@ function review(store: Store, id: string, target: string): void {
   const task = store.show(id);
   const { prs, refs } = task.metadata;
   const pr = githubPr.exec(target)?.[0];
-  addCriteria(store, task, [pr ? "allPrsMerged" : "reviewed"]);
+  const acceptWhen = withCriteria(task, [pr ? "allPrsMerged" : "reviewed"]);
   store.update(id, {
     status: "in_progress",
     add: [labels.user],
     unset: ["stuck"],
     set: pr
-      ? { prs: [...prs.filter((u) => u !== pr), pr], synced_review: pr }
-      : { refs: uniq([...refs, target]) },
+      ? {
+          acceptWhen,
+          prs: [...prs.filter((u) => u !== pr), pr],
+          synced_review: pr,
+        }
+      : { acceptWhen, refs: uniq([...refs, target]) },
   });
 }
 
@@ -638,7 +648,8 @@ export function program(scope: string): Command {
     `it closes only once <key> is met too: ${keyHelp}`,
     (id, key) => {
       if (!isAcceptKey(key)) fail(`unknown key ${key}: use ${keyHelp}`);
-      addCriteria(store, store.show(id), [key]);
+      const acceptWhen = withCriteria(store.show(id), [key]);
+      store.update(id, { set: { acceptWhen } });
     }
   );
   command(
@@ -646,14 +657,14 @@ export function program(scope: string): Command {
     "<key> is met: close it once nothing else is pending",
     (id, key) => {
       const task = store.show(id);
-      const keys = pending(task) ?? [];
+      const keys = pending(task);
       if (!keys.includes(key)) {
         const left = keys.join(" ") || "nothing";
         fail(`${id} does not await ${key}: it awaits ${left}`);
       }
       const left = meet(store, task, [key]);
       if (left !== null) {
-        console.log(`${id}: awaits ${pending(left)!.join(" ")}`);
+        console.log(`${id}: awaits ${pending(left).join(" ")}`);
       }
     }
   );

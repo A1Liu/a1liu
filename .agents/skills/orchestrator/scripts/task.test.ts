@@ -211,10 +211,9 @@ test("syncedPrs reads GitHub PRs of open tasks only", () => {
     "https://github.com/o/r/pull/2",
     "https://gitlab.com/o/r/merge_requests/1",
   ];
-  expect(syncedPrs(task("t01", { metadata: { prs } }))).toEqual([prs[0]]);
-  expect(
-    syncedPrs(task("t02", { status: "closed", metadata: { prs } }))
-  ).toEqual([]);
+  const metadata = { prs, acceptWhen: { allPrsMerged: true } };
+  expect(syncedPrs(task("t01", { metadata }))).toEqual([prs[0]]);
+  expect(syncedPrs(task("t02", { status: "closed", metadata }))).toEqual([]);
 });
 
 describe("decideSync", () => {
@@ -264,7 +263,10 @@ describe("decideSync", () => {
 
   test("leaves a task with a ref for the user to accept", () => {
     expect(
-      decideSync(t({ metadata: { refs: ["branch@abc"] } }), [merged])
+      decideSync(
+        t({ metadata: { refs: ["branch@abc"], acceptWhen: { reviewed: true } } }),
+        [merged]
+      )
     ).toEqual({ kind: "none" });
   });
 
@@ -363,8 +365,20 @@ describe("acceptance", () => {
       expect(isAcceptKey(key)).toBe(false);
   });
 
+  test("a task with PRs or refs must have acceptWhen", () => {
+    expect(() => task("t01", { metadata: { prs } })).toThrow(
+      "t01 has PRs or refs but no valid acceptWhen"
+    );
+    expect(() => task("t02", { metadata: { refs: ["doc"] } })).toThrow();
+    const bad = { prs, acceptWhen: { reviewed: "yes" } };
+    expect(() => task("t04", { metadata: bad })).toThrow();
+    expect(pending(task("t05", { metadata: { prs, acceptWhen: {} } }))).toEqual(
+      []
+    );
+    expect(pending(task("t03"))).toEqual([]);
+  });
+
   test("a task awaits only the keys in acceptWhen", () => {
-    expect(pending(task("t01", { metadata: { prs } }))).toBeNull();
     expect(
       pending(task("t02", { metadata: { acceptWhen: { reviewed: true } } }))
     ).toEqual(["reviewed"]);
