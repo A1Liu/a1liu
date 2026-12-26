@@ -45,7 +45,7 @@ def list:
       . as $t
       | ([row]
          + [repo // empty | link(.; $repos[.])]
-         + [session] + [prs] + [review_ref_links]
+         + [session] + [select(has_label($parked)) | "parked"] + [prs] + [review_ref_links]
          + [.metadata.stuck // empty | "stuck: \(.)"]
          + [select(.status == "deferred") | .defer_until // empty | "until \(.[:10])"]
          + [$blockers[.id] // [] | select(length > 0)
