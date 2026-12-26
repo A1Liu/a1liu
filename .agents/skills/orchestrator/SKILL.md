@@ -5,9 +5,9 @@ description: Start, resume or find the user's cross-repo orchestrator for a scop
 
 # Orchestrator
 
-An orchestrator tracks the user's tasks for one scope and starts a session per
-repo task. It runs in its own tmux window, not inside this session, so it keeps
-going after this session ends. Its instructions are
+An orchestrator tracks the user's tasks for one scope and keeps a session per
+repo for its tasks. It runs in its own tmux window, not inside this session, so
+it keeps going after this session ends. Its instructions are
 [orchestrator-brief.md](orchestrator-brief.md).
 
 `scripts/` below is this skill's `scripts/`, at
@@ -36,8 +36,8 @@ runs from the repo's main checkout, even when you run `spawn` from a worktree.
 When `link` says Claude exited, or the window is gone:
 
 1. `scripts/child <scope> stop orchestrator`, if the window still exists.
-2. `scripts/child <scope> resume <main checkout> orchestrator <id>`, with the
-   id from `scripts/tasks <scope> kv get orchestrator-session`.
+2. `scripts/child <scope> resume orchestrator`. It resumes the session id in
+   `scripts/tasks <scope> kv get orchestrator-session`.
 
 ## Hand it a task
 
