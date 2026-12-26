@@ -85,8 +85,10 @@ the task with that real path, so one repo has one label.
    child the same way.
    When all closed unmerged, the task is stuck. A newly ready
    PR marks it ready for review, but never undoes `rework`.
-   When it cannot read a PR, it says why and exits 1. Tell the user about a
-   token that is not set or that GitHub rejects.
+   When `sync` cannot read a task's PR, it names the PR and the cause, still
+   syncs the other tasks, and exits 1. Without `PERSONAL_ACCESS_TOKEN` it
+   exits 1 at once. Tell the user about a token that is not set or that
+   GitHub rejects.
 2. `task list`, `ListAgents` and
    `tmux list-windows -t =orch-<scope>`. When a started task's window or
    session is gone, resume it with `scripts/child <scope> resume`, unless

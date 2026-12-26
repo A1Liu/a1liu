@@ -431,19 +431,19 @@ function apply(store: Store, id: string, action: SyncAction): void {
 }
 
 async function readPrs(task: Task): Promise<PrState[] | null> {
-  const prs: PrState[] = [];
-  for (const url of syncedPrs(task)) {
-    const pr = await fetchPr(url);
-    if (typeof pr === "string") {
-      console.error(`${task.id}: cannot read ${url}: ${pr}`);
-      return null;
-    }
-    prs.push(pr);
-  }
-  return prs;
+  const urls = syncedPrs(task);
+  const read = await Promise.all(urls.map(fetchPr));
+  const prs = read.filter((pr) => typeof pr !== "string");
+  read.forEach((pr, i) => {
+    if (typeof pr === "string")
+      console.error(`${task.id}: cannot read ${urls[i]}: ${pr}`);
+  });
+  return prs.length === urls.length ? prs : null;
 }
 
 async function sync(store: Store): Promise<boolean> {
+  if (token("PERSONAL_ACCESS_TOKEN") === "")
+    fail("PERSONAL_ACCESS_TOKEN is empty, or zsh -ic could not read it");
   store.wake();
   const kv = store.json(z.record(z.string(), z.unknown()), "kv", "list");
   const deploys = (task: Task) => `deploys:${repoOf(task)}` in kv;
