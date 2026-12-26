@@ -50,6 +50,8 @@ does not count as a child.
 
 `task` below is `scripts/task <scope>`; run it with no command for its usage.
 Change task state only through it. Use `scripts/tasks` for reads and `kv`.
+Never run `scripts/tasks <scope> edit`: it opens `$EDITOR` and blocks your
+session. Use `update` flags instead.
 
 A `<repo>` is the main checkout's path under `~/code`, such as `foo` or
 `repos/foo`. Each part holds letters, digits, `.`, `_` and `-`, starts with a
