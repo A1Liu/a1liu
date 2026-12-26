@@ -24,7 +24,11 @@ def next:
 
 def link($text; $url): if $url | type == "string" and startswith("https://") then "[\($text)](\($url))" else $text end;
 def pr_url: .external_ref // "" | select(startswith("https://"));
-def pr: pr_url | link(capture("/(?<r>[^/]+)/pull/(?<n>[0-9]+)") // {} | if .n then "\(.r)#\(.n)" else "PR" end; .);
+def dedupe: reduce .[] as $x ([]; if any(.[]; . == $x) then . else . + [$x] end);
+def pr_links:
+  [((.notes // "") | scan("pr: (\\S+)") | .[0]), (.external_ref // "")]
+  | map(select(startswith("https://"))) | dedupe;
+def prs: pr_links[] | link(capture("/(?<r>[^/]+)/pull/(?<n>[0-9]+)") // {} | if .n then "\(.r)#\(.n)" else "PR" end; .);
 def session: .metadata.session_url // empty | link("session"; .);
 def ref: "`\(.id)` " + link(.title; pr_url // .metadata.session_url);
 def row: "- `\(.id)` \(.title)";
@@ -37,7 +41,7 @@ def list:
       . as $t
       | ([row]
          + [repo // empty | link(.; $repos[.])]
-         + [session] + [pr]
+         + [session] + [prs]
          + [.metadata.stuck // empty | "stuck: \(.)"]
          + [$blockers[.id] // [] | select(length > 0)
             | "blocked by " + (map($by_id[.] // { id: ., title: "closed" } | ref) | join(", "))]
