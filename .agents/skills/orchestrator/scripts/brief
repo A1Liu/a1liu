@@ -12,6 +12,7 @@ EOF
 
 [ $# -eq 3 ] || usage
 scope=$1 id=$2 orchestrator=$3
+[[ "$scope" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] || { echo "bad scope: $scope" >&2; exit 1; }
 [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad task id: $id" >&2; exit 1; }
 [[ "$orchestrator" =~ ^[^[:cntrl:]]+$ ]] || { echo "bad orchestrator name: $orchestrator" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
@@ -31,7 +32,7 @@ brief=$(jq -rn --rawfile template "$here/../repo-brief.md" --argjson task "$task
   | ($template | rtrimstr("\n")
       | gsub("<(?<k>repo|task id|orchestrator name|title|what done looks like, links, constraints)>"; $values[.k])),
     ($kv | to_entries | map(select(.key | startswith("brief-extra:"))) | sort_by(.key)[]
-      | "- \(.value | tostring | gsub("\n"; "\n  "))")') \
+      | "- " + (.value | tostring | sub("\n+$"; "") | gsub("\n(?=.)"; "\n  ")))')
 
 prompt="$HOME/.local/share/orchestrator/$scope/prompts/$id.md"
 mkdir -p "$(dirname "$prompt")"

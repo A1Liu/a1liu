@@ -57,7 +57,7 @@ describe.skipIf(!Bun.which("bd"))("the brief command", () => {
 
   test("fills each placeholder once, and indents extra lines", () => {
     const id = run("task", ["todo", "foo", "T <orchestrator name>"]).out;
-    run("tasks", ["kv", "set", "brief-extra:c", "Two\nlines."]);
+    run("tasks", ["kv", "set", "brief-extra:c", "Two\n\nlines.\n"]);
     const made = run("brief", [id, "O <title> &"], "D <task id>");
     expect(made.code).toBe(0);
     const brief = readFileSync(made.out, "utf8");
@@ -65,7 +65,7 @@ describe.skipIf(!Bun.which("bd"))("the brief command", () => {
       "`O <title> &` started you. The user can also message you directly.\n\n" +
         `Task \`${id}\`: T <orchestrator name>\n\nD <task id>\n`
     );
-    expect(brief).toEndWith("- Second.\n- Two\n  lines.\n");
+    expect(brief).toEndWith("- Second.\n- Two\n\n  lines.\n");
   }, 60_000);
 
   test("refuses a missing task, a task without a repo, or empty details", () => {
@@ -89,5 +89,13 @@ describe.skipIf(!Bun.which("bd"))("the brief command", () => {
     });
     expect(p.exitCode).toBe(1);
     expect(p.stderr.toString()).toStartWith("no scope nope");
+    const bad = Bun.spawnSync({
+      cmd: [join(import.meta.dir, "brief"), "Nope", "b-x", "Orch"],
+      env: { ...process.env, HOME: home },
+      stdin: Buffer.from("x"),
+      stderr: "pipe",
+    });
+    expect(bad.exitCode).toBe(1);
+    expect(bad.stderr.toString()).toBe("bad scope: Nope\n");
   });
 });
