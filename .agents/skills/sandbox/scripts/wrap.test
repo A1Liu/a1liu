@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+wrap=${WRAP:-$(cd "$(dirname "$0")" && pwd)/wrap}
+root=$(mktemp -d "${WRAP_TEST_DIR:-$(cd "$(dirname "$0")" && pwd)}/.wrap-test.XXXXXX")
+trap 'chmod -R u+w "$root"; rm -rf -- "$root"' EXIT
+failures=0
+
+check() {
+  if [ "$2" = "$3" ]; then
+    echo "ok: $1"
+  else
+    echo "FAIL: $1: expected [$3], got [$2]"
+    failures=$((failures + 1))
+  fi
+}
+
+export HOME="$root/home"
+mkdir -p "$HOME/.ssh" "$HOME/.claude" "$HOME/code" "$HOME/.cache/claude-children/s/other"
+echo key >"$HOME/.ssh/id_test"
+echo 'export GITHUB_TOKEN=x' >"$HOME/.zshrc"
+printf '[user]\n\tname = T\n\temail = t@example.invalid\n' >"$HOME/.gitconfig"
+echo other >"$HOME/.cache/claude-children/s/other/f"
+printf '{"claudeAiOauth":{"accessToken":"A1","refreshToken":"R1","expiresAt":1}}' >"$HOME/.claude/.credentials.json"
+printf '{"hasCompletedOnboarding":true,"lastOnboardingVersion":"1","oauthAccount":{"emailAddress":"x"}}' >"$HOME/.claude.json"
+for repo in r o; do
+  git init -q -b main "$HOME/code/$repo"
+  git -C "$HOME/code/$repo" commit -q --allow-empty -m init
+done
+git -C "$HOME/code/r" worktree add -q "$HOME/code/r-worktrees/s" -b s
+git -C "$HOME/code/r" worktree add -q "$HOME/code/r-worktrees/x" -b x
+git -C "$HOME/code/o" worktree add -q "$HOME/code/o-worktrees/s" -b s
+echo secret >"$HOME/code/o/private"
+worktree="$HOME/code/r-worktrees/s"
+config="$HOME/.local/share/claude-children/s/r"
+
+jail() {
+  (cd "$worktree" && "$wrap" child "$HOME/code/r" . "$config" -- "$@")
+}
+
+probe=$(cat <<'EOF'
+t() { if sh -c "$1" >/dev/null 2>&1; then echo yes; else echo no; fi; }
+echo "ssh=$(t "test -r $HOME/.ssh/id_test")"
+echo "zshrc=$(t "test -r $HOME/.zshrc")"
+echo "other_repo=$(t "test -e $HOME/code/o")"
+echo "commit=$(t "git commit -q --allow-empty -m jail")"
+echo "store_config=$(t "touch $HOME/code/r/.git/config")"
+echo "store_hooks=$(t "touch $HOME/code/r/.git/hooks/x")"
+echo "store_modules=$(t "touch $HOME/code/r/.git/modules/x")"
+echo "own_cache=$(t "touch $XDG_CACHE_HOME/x")"
+echo "other_cache=$(t "test -e $HOME/.cache/claude-children/s/other/f")"
+echo "pat=$PERSONAL_ACCESS_TOKEN gh=$GH_TOKEN github=${GITHUB_TOKEN:-} fn=$(env | grep -c '^BASH_FUNC' || true)"
+EOF
+)
+out=$(export -f check; PERSONAL_ACCESS_TOKEN=P1 GITHUB_TOKEN=G1 jail /bin/sh -c "$probe")
+for want in ssh=no zshrc=no other_repo=no commit=yes store_config=no store_hooks=no store_modules=no \
+  own_cache=yes other_cache=no "pat=P1 gh=P1 github= fn=0"; do
+  check "inside: ${want%%=*}" "$(grep -x "${want%%=*}=.*" <<<"$out" || true)" "$want"
+done
+
+check "exit status passes through" "$(jail /bin/sh -c 'exit 7' && echo 0 || echo $?)" 7
+
+check "credential copy has no refresh token" "$(jq -c . "$config/.credentials.json")" \
+  '{"claudeAiOauth":{"accessToken":"A1","expiresAt":1}}'
+check "credential copy is private" "$(stat -c %a "$config/.credentials.json")" 600
+check "onboarding keys only" "$(jq -c . "$config/.claude.json")" '{"hasCompletedOnboarding":true,"lastOnboardingVersion":"1"}'
+printf '{"claudeAiOauth":{"accessToken":"OWN","refreshToken":"R2"}}' >"$config/.credentials.json"
+jail /bin/true
+check "child's own login kept" "$(jq -r .claudeAiOauth.accessToken "$config/.credentials.json")" OWN
+
+PERSONAL_ACCESS_TOKEN=SECRET_IN_ARGV jail /bin/sleep 2 &
+sleep 1
+tree() { echo "$1"; local child; for child in $(pgrep -P "$1"); do tree "$child"; done; }
+hits=0
+for pid in $(tree "$!"); do
+  if tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -q SECRET_IN_ARGV; then hits=$((hits + 1)); fi
+done
+wait
+check "token stays out of argv" "$hits" 0
+
+refused() {
+  if jail /bin/true >/dev/null 2>&1; then echo started; else echo refused; fi
+}
+dotgit=$(cat "$worktree/.git")
+echo "gitdir: $HOME/code/o/.git/worktrees/s" >"$worktree/.git"
+check "refuses .git into another repo" "$(refused)" refused
+echo "gitdir: $HOME/code/r/.git/worktrees/x" >"$worktree/.git"
+check "refuses .git into a sibling worktree" "$(refused)" refused
+echo "$dotgit" >"$worktree/.git"
+commondir="$HOME/code/r/.git/worktrees/s/commondir"
+saved=$(cat "$commondir")
+echo "$HOME/code/o/.git" >"$commondir"
+check "refuses commondir into another repo" "$(refused)" refused
+echo "$saved" >"$commondir"
+check "starts once restored" "$(refused)" started
+check "refuses the wrong repo" \
+  "$(cd "$worktree" && "$wrap" child "$HOME/code/o" . "$config" -- /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused
+
+[ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
+echo "all passed"
