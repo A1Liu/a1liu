@@ -79,7 +79,7 @@ cleanup() {
 }
 
 child() {
-  local repo worktree config cache common gitdir back command real name var kept allowed proxied=()
+  local repo worktree config cache common gitdir back command real target name var kept allowed proxied=()
   repo=$(realpath -e "$1") worktree=$(realpath -e "$2") config=$(realpath -m "$3")
   if ! common=$(timeout 5 git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
     || ! gitdir=$(timeout 5 git -C "$worktree" rev-parse --absolute-git-dir); then
@@ -110,9 +110,13 @@ child() {
 
   mkdir -p "$HOME/.local/share/claude-children"
   chmod 700 "$HOME/.local/share/claude-children"
-  for path in "$HOME" "/run/user/$uid" /run/dbus; do
-    hide "$path"
-  done
+  hide "$HOME"
+  hide /run
+  args+=(--perms 0700 --dir "/run/user/$uid")
+  [ ! -L /run/current-system ] || args+=(--symlink "$(readlink /run/current-system)" /run/current-system)
+  while IFS= read -r target; do
+    [[ "$target" != /run/* ]] || [ ! -f "$target" ] || bind --ro-bind "$target"
+  done < <(find /etc -maxdepth 3 -type l -exec readlink -f {} + 2>/dev/null | sort -u)
   kept=(.nix-profile .local/state/nix/profiles .config/nix .gitconfig .gitconfig.local .gitignore_global)
   for path in "${kept[@]}"; do
     keep "$HOME/$path"
