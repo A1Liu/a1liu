@@ -7,9 +7,13 @@ import {
   type PrState,
   type Task,
   taskSchema,
+  acceptReason,
   blockersOf,
   category,
   decideSync,
+  isAcceptKey,
+  metBy,
+  pending,
   httpsUrl,
   list,
   next,
@@ -41,21 +45,16 @@ describe("category", () => {
     expect(
       category(task("a2", { status: "blocked", labels: ["needs-user"] }), none)
     ).toBe("user");
-    expect(
-      category(task("a3", { status: "blocked", labels: ["review"] }), none)
-    ).toBe("blocked");
-    expect(
-      category(
-        task("a4", { status: "in_progress", labels: ["deploy", "review"] }),
-        none
-      )
-    ).toBe("deploy");
+    expect(category(task("a3", { status: "blocked" }), none)).toBe("blocked");
+    const metadata = { refs: ["doc"], acceptWhen: { reviewed: true } };
+    const status = "in_progress";
+    expect(category(task("a4", { status, metadata }), none)).toBe("progress");
     expect(
       category(
-        task("a5", { status: "in_progress", labels: ["review", "todo"] }),
+        task("a5", { status, labels: ["needs-user", "todo"], metadata }),
         none
       )
-    ).toBe("review");
+    ).toBe("user");
     expect(
       category(
         task("a6", { labels: ["todo"] }),
@@ -92,10 +91,10 @@ describe("next", () => {
     expect(next(all, [])).toEqual(["t02\tbar", "t01\tfoo"]);
   });
 
-  test("a task in review, awaiting deploy or with the user does not hold its repo", () => {
+  test("a task that waits on the user leaves its repo free", () => {
     const all = [
-      task("t01", { labels: ["repo:foo", "review"], status: "in_progress" }),
-      task("t02", { labels: ["repo:bar", "deploy"], status: "in_progress" }),
+      task("t01", { labels: ["repo:foo", "needs-user"], status: "in_progress" }),
+      task("t02", { labels: ["repo:bar", "needs-user"], status: "in_progress" }),
       task("t03", { labels: ["repo:baz", "needs-user"], status: "blocked" }),
       task("t04", { labels: ["repo:foo"] }),
       task("t05", { labels: ["repo:bar"] }),
@@ -131,8 +130,9 @@ describe("list", () => {
       task("t02", {
         title: "Ship",
         status: "in_progress",
-        labels: ["repo:foo", "review", "parked"],
+        labels: ["repo:foo", "needs-user", "parked"],
         metadata: {
+          acceptWhen: { allPrsMerged: true, reviewed: true },
           session_url: "https://claude.ai/code/session_1",
           prs: [
             "https://github.com/o/foo/pull/4",
@@ -155,19 +155,10 @@ describe("list", () => {
     ];
     const blocked = [{ id: "t03", blocked_by: ["t01", "t99"] }];
     expect(list(all, blocked, { foo: "https://github.com/o/foo" }))
-      .toBe(`## Summary
+      .toBe(`## User tasks
 
-- User tasks: 1
-- Todo: 0
-- Blocked: 2
-- In progress: 0
-- Ready for review: 1
-- Awaiting deploy: 0
-- Backlog: 1
-
-## User tasks
-
-- \`t01\` Ask, blocks \`t03\` Wait
+- \`t01\` Ask, blocks \`t03\`
+- \`t02\` Ship, [foo](https://github.com/o/foo), [session](https://claude.ai/code/session_1), parked, [foo#4](https://github.com/o/foo/pull/4), [foo#5](https://github.com/o/foo/pull/5), \`branch@abc\`, [ref](https://claude.ai/artifact/x), awaits reviewed
 
 ## Todo
 
@@ -175,18 +166,10 @@ None.
 
 ## Blocked
 
-- \`t03\` Wait, bar, blocked by \`t01\` Ask, \`t99\` closed
+- \`t03\` Wait, bar, blocked by \`t01\`, \`t99\`
 - \`t05\` Broke, session, stuck: no token
 
 ## In progress
-
-None.
-
-## Ready for review
-
-- \`t02\` Ship, [foo](https://github.com/o/foo), [session](https://claude.ai/code/session_1), parked, [foo#4](https://github.com/o/foo/pull/4), [foo#5](https://github.com/o/foo/pull/5), \`branch@abc\`, [ref](https://claude.ai/artifact/x)
-
-## Awaiting deploy
 
 None.
 
@@ -228,10 +211,9 @@ test("syncedPrs reads GitHub PRs of open tasks only", () => {
     "https://github.com/o/r/pull/2",
     "https://gitlab.com/o/r/merge_requests/1",
   ];
-  expect(syncedPrs(task("t01", { metadata: { prs } }))).toEqual([prs[0]]);
-  expect(
-    syncedPrs(task("t02", { status: "closed", metadata: { prs } }))
-  ).toEqual([]);
+  const metadata = { prs, acceptWhen: { allPrsMerged: true } };
+  expect(syncedPrs(task("t01", { metadata }))).toEqual([prs[0]]);
+  expect(syncedPrs(task("t02", { status: "closed", metadata }))).toEqual([]);
 });
 
 describe("decideSync", () => {
@@ -255,40 +237,49 @@ describe("decideSync", () => {
     metadata: { closed: ["#9"], stuck: "PR closed without merging: #9" },
   });
 
-  test("closes a task whose PRs all merged or closed", () => {
-    expect(decideSync(t(), [merged, pr(2, "closed")], false)).toEqual({
-      kind: "close",
+  test("awaits what is left once its PRs merged", () => {
+    const left = t({ metadata: { acceptWhen: { deployed: true } } });
+    expect(decideSync(left, [merged, pr(2, "closed")])).toEqual({
+      kind: "await",
       merged: ["#1"],
+    });
+    const shown = t({
+      metadata: { merged: ["#1"], acceptWhen: { deployed: true } },
+    });
+    expect(decideSync(shown, [merged])).toEqual({ kind: "none" });
+  });
+
+  test("marks a task stuck when a PR it awaits closed unmerged", () => {
+    const keyed = t({ metadata: { acceptWhen: { pr2: true } } });
+    expect(decideSync(keyed, [merged, pr(2, "closed")])).toEqual({
+      kind: "stuck",
+      closed: ["#2"],
+    });
+    const other = t({ metadata: { acceptWhen: { pr1: true } } });
+    expect(decideSync(other, [merged, pr(2, "closed")])).toMatchObject({
+      kind: "await",
     });
   });
 
-  test("leaves a task with a ref for the user to close", () => {
+  test("leaves a task with a ref for the user to accept", () => {
     expect(
-      decideSync(t({ metadata: { refs: ["branch@abc"] } }), [merged], false)
+      decideSync(
+        t({ metadata: { refs: ["branch@abc"], acceptWhen: { reviewed: true } } }),
+        [merged]
+      )
     ).toEqual({ kind: "none" });
-  });
-
-  test("holds a merge in a deploys repo until deployed", () => {
-    expect(decideSync(t(), [merged], true)).toEqual({
-      kind: "await-deploy",
-      merged: ["#1"],
-    });
-    expect(decideSync(t({ labels: ["deploy"] }), [merged], true)).toEqual({
-      kind: "none",
-    });
   });
 
   test("marks a task stuck once when every PR closed unmerged", () => {
     const closed = [pr(2, "closed"), pr(3, "closed")];
-    expect(decideSync(t(), closed, false)).toEqual({
+    expect(decideSync(t(), closed)).toEqual({
       kind: "stuck",
       closed: ["#2", "#3"],
     });
     expect(
       decideSync(
         t({ status: "blocked", metadata: { closed: ["#2", "#3"] } }),
-        closed,
-        false
+        closed
       )
     ).toEqual({ kind: "none" });
     expect(stuckReason(["#2", "#3"])).toBe("PR closed without merging: #2 #3");
@@ -297,19 +288,19 @@ describe("decideSync", () => {
   test("keeps a closed PR reported once, after a restart or a new reason", () => {
     const closed = [pr(2, "closed")];
     const meta = { closed: ["#2"] };
-    expect(decideSync(t({ metadata: meta }), closed, false)).toEqual({
+    expect(decideSync(t({ metadata: meta }), closed)).toEqual({
       kind: "none",
     });
     const user = t({
       status: "blocked",
       metadata: { ...meta, stuck: "creds" },
     });
-    expect(decideSync(user, closed, false)).toEqual({ kind: "none" });
-    expect(decideSync(user, [pr(3, "open")], false)).toEqual({ kind: "none" });
+    expect(decideSync(user, closed)).toEqual({ kind: "none" });
+    expect(decideSync(user, [pr(3, "open")])).toEqual({ kind: "none" });
   });
 
   test("unsticks a task stuck by sync once a PR is open", () => {
-    expect(decideSync(stuck, [pr(2, "open")], false)).toEqual({
+    expect(decideSync(stuck, [pr(2, "open")])).toEqual({
       kind: "open",
       unstick: true,
       ready: null,
@@ -318,12 +309,12 @@ describe("decideSync", () => {
 
   test("marks a newly ready PR for review", () => {
     const ready = pr(2, "open", { draft: false });
-    expect(decideSync(t(), [merged, ready], false)).toEqual({
+    expect(decideSync(t(), [merged, ready])).toEqual({
       kind: "open",
       unstick: false,
       ready: ready.url,
     });
-    expect(decideSync(stuck, [ready], false)).toEqual({
+    expect(decideSync(stuck, [ready])).toEqual({
       kind: "open",
       unstick: true,
       ready: ready.url,
@@ -333,18 +324,91 @@ describe("decideSync", () => {
   test("never undoes rework or reviews twice", () => {
     const ready = pr(2, "open", { draft: false });
     expect(
-      decideSync(t({ metadata: { synced_review: ready.url } }), [ready], false)
+      decideSync(t({ metadata: { synced_review: ready.url } }), [ready])
     ).toEqual({ kind: "none" });
-    expect(decideSync(t({ labels: ["review"] }), [ready], false)).toEqual({
-      kind: "none",
+    expect(decideSync(t({ labels: ["needs-user"] }), [ready])).toEqual({
+      kind: "open",
+      unstick: false,
+      ready: ready.url,
     });
-    expect(decideSync(t({ status: "blocked" }), [ready], false)).toEqual({
+    expect(decideSync(t({ status: "blocked" }), [ready])).toEqual({
       kind: "none",
     });
   });
 
   test("does nothing while only drafts are open", () => {
-    expect(decideSync(t(), [pr(2, "open")], false)).toEqual({ kind: "none" });
+    expect(decideSync(t(), [pr(2, "open")])).toEqual({ kind: "none" });
+  });
+});
+
+describe("acceptance", () => {
+  const prs = [
+    "https://github.com/o/r/pull/1",
+    "https://github.com/o/r/pull/2",
+  ];
+  const pr = (
+    number: number,
+    state: string,
+    merged_at: string | null = null
+  ): PrState => ({
+    url: `https://github.com/o/r/pull/${number}`,
+    state,
+    merged_at,
+    number,
+  });
+  const merged = (n: number) => pr(n, "closed", "2026-01-01T00:00:00Z");
+
+  test("knows its keys", () => {
+    for (const key of ["allPrsMerged", "deployed", "reviewed", "pr12"])
+      expect(isAcceptKey(key)).toBe(true);
+    for (const key of ["pr", "pr0", "pr1x", "merged", "toString"])
+      expect(isAcceptKey(key)).toBe(false);
+  });
+
+  test("a task with PRs or refs must have acceptWhen", () => {
+    expect(() => task("t01", { metadata: { prs } })).toThrow(
+      "t01 has PRs or refs but no valid acceptWhen"
+    );
+    expect(() => task("t02", { metadata: { refs: ["doc"] } })).toThrow();
+    const bad = { prs, acceptWhen: { reviewed: "yes" } };
+    expect(() => task("t04", { metadata: bad })).toThrow();
+    expect(pending(task("t05", { metadata: { prs, acceptWhen: {} } }))).toEqual(
+      []
+    );
+    expect(pending(task("t03"))).toEqual([]);
+  });
+
+  test("a task awaits only the keys in acceptWhen", () => {
+    expect(
+      pending(task("t02", { metadata: { acceptWhen: { reviewed: true } } }))
+    ).toEqual(["reviewed"]);
+    expect(pending(task("t03", { metadata: { acceptWhen: {} } }))).toEqual([]);
+  });
+
+  test("sync meets allPrsMerged once no PR is open and one merged", () => {
+    const t = task("t01", {
+      metadata: { prs, acceptWhen: { allPrsMerged: true } },
+    });
+    expect(metBy(t, [merged(1), pr(2, "closed")])).toEqual(["allPrsMerged"]);
+    expect(metBy(t, [merged(1), pr(2, "open")])).toEqual([]);
+    expect(metBy(t, [pr(1, "closed"), pr(2, "closed")])).toEqual([]);
+  });
+
+  test("sync meets pr<N> when that PR merged", () => {
+    const t = task("t01", {
+      metadata: { prs, acceptWhen: { pr1: true, pr2: true, deployed: true } },
+    });
+    expect(metBy(t, [merged(1), pr(2, "open")])).toEqual(["pr1"]);
+    expect(metBy(t, [merged(1), merged(2)])).toEqual(["pr1", "pr2"]);
+  });
+
+  test("names what was met when it accepts", () => {
+    expect(acceptReason(["#1", "#2"], ["allPrsMerged", "pr2"])).toBe(
+      "Merged as #1 #2"
+    );
+    expect(acceptReason(["#1"], ["deployed"])).toBe("Merged as #1, deployed");
+    expect(acceptReason([], ["reviewed"])).toBe("reviewed");
+    expect(acceptReason([], [])).toBe("Accepted");
   });
 });
 
@@ -408,16 +472,64 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
       prs: ["https://github.com/o/foo/pull/3"],
       synced_review: "https://github.com/o/foo/pull/3",
     });
-    expect(shown.labels).toContain("review");
+    expect(shown.labels).toContain("needs-user");
     expect(cli("list").out).toContain(
       `- \`${id}\` Port it, foo, [session](https://claude.ai/code/session_X), [foo#3](https://github.com/o/foo/pull/3)\n`
     );
 
-    expect(cli("deployed", id)).toMatchObject({ code: 1 });
+    expect(shown.metadata.acceptWhen).toEqual({ allPrsMerged: true });
+    expect(cli("met", id, "deployed")).toMatchObject({
+      code: 1,
+      err: `${id} does not await deployed: it awaits allPrsMerged\n`,
+    });
     expect(cli("done", id, "shipped").code).toBe(0);
+    expect(cli("list").out).not.toContain(id);
+  }, 60_000);
+
+  test("closes a task once nothing it awaits is left", () => {
+    const id = cli("todo", "foo", "Deploy it").out.trim();
+    const show = () => JSON.parse(bd("show", id, "--json"))[0];
+    expect(cli("await", id, "deployed").code).toBe(0);
+    expect(cli("review", id, "https://claude.ai/artifact/doc").code).toBe(0);
+    expect(show().metadata.acceptWhen).toEqual({
+      deployed: true,
+      reviewed: true,
+    });
     expect(cli("list").out).toContain(
-      "- In progress: 0\n- Ready for review: 0\n"
+      "[ref](https://claude.ai/artifact/doc), awaits deployed reviewed\n"
     );
+
+    expect(cli("met", id, "reviewed")).toMatchObject({
+      code: 0,
+      out: `${id}: awaits deployed\n`,
+    });
+    expect(cli("list").out).toMatch(/## User tasks\n\n- `[^`]+` Deploy it/);
+
+    expect(cli("met", id, "deployed")).toMatchObject({
+      code: 0,
+      out: `${id}: done, deployed\n`,
+    });
+    expect(show()).toMatchObject({
+      status: "closed",
+      close_reason: "deployed",
+    });
+  }, 60_000);
+
+  test("met leaves the child's PR keys to the child", () => {
+    const id = cli("todo", "foo", "Split it").out.trim();
+    cli("review", id, "https://claude.ai/artifact/doc");
+    cli("await", id, "pr8");
+    expect(cli("met", id, "reviewed").out).toBe(`${id}: awaits pr8\n`);
+    const shown = JSON.parse(bd("show", id, "--json"))[0];
+    expect(shown.labels ?? []).not.toContain("needs-user");
+  }, 60_000);
+
+  test("refuses to rework a user task", () => {
+    const id = cli("user", "Pick a name").out.trim();
+    expect(cli("rework", id)).toMatchObject({
+      code: 1,
+      err: `${id} is a user task: close it with task done\n`,
+    });
   }, 60_000);
 
   test("adds a user task that blocks another", () => {
@@ -517,7 +629,11 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
     expect(
       cli("review", "t-x", "a\u2028pr: https://github.com/o/r/pull/5").code
     ).toBe(1);
-    expect(cli("deploys", "foo", "maybe").code).toBe(1);
+    expect(cli("await", "t-x", "shipped")).toMatchObject({
+      code: 1,
+      err:
+        "unknown key shipped: use allPrsMerged, deployed, reviewed or pr<number>\n",
+    });
     expect(cli().code).toBe(1);
   }, 60_000);
 });

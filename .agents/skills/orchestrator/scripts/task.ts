@@ -8,10 +8,19 @@ import { z } from "zod";
 export const labels = {
   user: "needs-user",
   todo: "todo",
-  review: "review",
-  deploy: "deploy",
   parked: "parked",
 } as const;
+
+export const acceptKeys = {
+  allPrsMerged: "no PR is open, and one merged",
+  deployed: "its merged work is deployed",
+  reviewed: "the user approved its ref",
+} as const;
+const prKey = /^pr([1-9][0-9]*)$/;
+const keyHelp = `${Object.keys(acceptKeys).join(", ")} or pr<number>`;
+export const isAcceptKey = (key: string) =>
+  Object.hasOwn(acceptKeys, key) || prKey.test(key);
+const isPrKey = (key: string) => key === "allPrsMerged" || prKey.test(key);
 
 const strings = z.array(z.string()).catch([]);
 const text = z.string().optional().catch(undefined);
@@ -29,19 +38,28 @@ export const metaSchema = z.looseObject({
   refs: strings,
   merged: strings,
   synced_review: text,
+  acceptWhen: z.record(z.string(), z.literal(true)).optional().catch(undefined),
 });
 export type Meta = z.output<typeof metaSchema>;
 
-export const taskSchema = z.object({
-  id: z.string(),
-  title: z.string(),
-  status: z.string(),
-  priority: z.number(),
-  created_at: z.string(),
-  labels: nullableStrings,
-  defer_until: z.string().nullish(),
-  metadata: metaSchema.catch(() => metaSchema.parse({})),
-});
+export const taskSchema = z
+  .object({
+    id: z.string(),
+    title: z.string(),
+    status: z.string(),
+    priority: z.number(),
+    created_at: z.string(),
+    labels: nullableStrings,
+    defer_until: z.string().nullish(),
+    metadata: metaSchema.catch(() => metaSchema.parse({})),
+  })
+  .superRefine(({ id, metadata: m }, ctx) => {
+    if (m.acceptWhen === undefined && m.prs.length + m.refs.length > 0)
+      ctx.addIssue({
+        code: "custom",
+        message: `${id} has PRs or refs but no valid acceptWhen`,
+      });
+  });
 export type Task = z.output<typeof taskSchema>;
 
 const blockedSchema = z.object({ id: z.string(), blocked_by: nullableStrings });
@@ -60,8 +78,6 @@ const sections = [
   ["todo", "Todo"],
   ["blocked", "Blocked"],
   ["progress", "In progress"],
-  ["review", "Ready for review"],
-  ["deploy", "Awaiting deploy"],
   ["backlog", "Backlog"],
 ] as const;
 
@@ -78,6 +94,9 @@ export function repoOf(task: Task): string | null {
 const isActive = (task: Task) =>
   ["in_progress", "hooked", "blocked"].includes(task.status);
 
+export const pending = (task: Task) =>
+  Object.keys(task.metadata.acceptWhen ?? {});
+
 export const blockersOf = (blocked: Blocked[]) =>
   new Map(blocked.map((b) => [b.id, b.blocked_by]));
 
@@ -88,9 +107,6 @@ export function category(
   if (task.status === "deferred") return "backlog";
   if (hasLabel(task, labels.user)) return "user";
   if (task.status === "blocked") return "blocked";
-  if (hasLabel(task, labels.deploy) && task.status !== "closed")
-    return "deploy";
-  if (hasLabel(task, labels.review)) return "review";
   if (hasLabel(task, labels.todo)) return "todo";
   if ((blockers.get(task.id) ?? []).length > 0) return "blocked";
   if (isActive(task) || task.status === "open") return "progress";
@@ -103,11 +119,8 @@ const visible = (all: Task[]) => all.filter((t) => t.status !== "pinned");
 export function next(all: Task[], blocked: Blocked[]): string[] {
   const blockers = blockersOf(blocked);
   const tasks = visible(all);
-  const holds = [labels.user, labels.deploy, labels.review];
   const busy = new Set(
-    tasks
-      .filter((t) => isActive(t) && !holds.some((l) => hasLabel(t, l)))
-      .map(repoOf)
+    tasks.filter((t) => isActive(t) && !hasLabel(t, labels.user)).map(repoOf)
   );
   const ready = tasks.filter(
     (t) =>
@@ -130,10 +143,6 @@ function prText(url: string): string {
   return m ? `${m[1]}#${m[2]}` : "PR";
 }
 
-const ref = (task: Task) =>
-  `\`${task.id}\` ` +
-  link(task.title, task.metadata.prs.at(-1) ?? task.metadata.session_url);
-
 export function list(
   all: Task[],
   blocked: Blocked[],
@@ -141,18 +150,15 @@ export function list(
 ): string {
   const blockers = blockersOf(blocked);
   const tasks = visible(all);
-  const byId = new Map(all.map((t) => [t.id, t]));
-  const blocker = (id: string) => {
-    const found = byId.get(id);
-    return found ? ref(found) : `\`${id}\` closed`;
-  };
+  const ids = (list: string[]) => list.map((id) => `\`${id}\``).join(", ");
   const line = (t: Task): string => {
     const repo = repoOf(t);
     const { session_url, stuck, prs, refs } = t.metadata;
     const by = blockers.get(t.id) ?? [];
-    const blocks = tasks.filter((o) =>
-      (blockers.get(o.id) ?? []).includes(t.id)
-    );
+    const blocks = tasks
+      .filter((o) => (blockers.get(o.id) ?? []).includes(t.id))
+      .map((o) => o.id);
+    const awaits = pending(t).filter((k) => k !== "allPrsMerged");
     return [
       `- \`${t.id}\` ${t.title}`,
       ...(repo === null ? [] : [link(repo, repos[repo])]),
@@ -162,27 +168,25 @@ export function list(
       ...refs.map((r) =>
         r.startsWith("https://") ? link("ref", r) : `\`${r}\``
       ),
+      ...(awaits.length > 0 ? [`awaits ${awaits.join(" ")}`] : []),
       ...(stuck === undefined ? [] : [`stuck: ${stuck}`]),
       ...(t.status === "deferred" && t.defer_until
         ? [`until ${t.defer_until.slice(0, 10)}`]
         : []),
-      ...(by.length > 0 ? ["blocked by " + by.map(blocker).join(", ")] : []),
-      ...(blocks.length > 0 ? ["blocks " + blocks.map(ref).join(", ")] : []),
+      ...(by.length > 0 ? [`blocked by ${ids(by)}`] : []),
+      ...(blocks.length > 0 ? [`blocks ${ids(blocks)}`] : []),
       ...(t.status === "open" && category(t, blockers) === "progress"
         ? ["queued"]
         : []),
     ].join(", ");
   };
   const groups = Map.groupBy(tasks, (t) => category(t, blockers));
-  const count = (c: Category) => (groups.get(c) ?? []).length;
-  const summary = sections
-    .map(([c, name]) => `- ${name}: ${count(c)}`)
+  return sections
+    .map(([c, name]) => {
+      const lines = ordered(groups.get(c) ?? []).map(line);
+      return `## ${name}\n\n${lines.length > 0 ? lines.join("\n") : "None."}\n`;
+    })
     .join("\n");
-  const body = sections.map(([c, name]) => {
-    const lines = ordered(groups.get(c) ?? []).map(line);
-    return `## ${name}\n\n${lines.length > 0 ? lines.join("\n") : "None."}\n`;
-  });
-  return [`## Summary\n\n${summary}\n`, ...body].join("\n");
 }
 
 export const httpsUrl = (remote: string) =>
@@ -198,8 +202,7 @@ const githubPr =
 
 export type SyncAction =
   | { kind: "none" }
-  | { kind: "await-deploy"; merged: string[] }
-  | { kind: "close"; merged: string[] }
+  | { kind: "await"; merged: string[] }
   | { kind: "stuck"; closed: string[] }
   | { kind: "open"; unstick: boolean; ready: string | null };
 
@@ -211,13 +214,20 @@ export const syncedPrs = (task: Task) =>
 export const stuckReason = (closed: string[]) =>
   `PR closed without merging: ${closed.join(" ")}`;
 
-export function decideSync(
-  task: Task,
-  prs: PrState[],
-  deploys: boolean
-): SyncAction {
+const isMerged = (pr: PrState) => pr.merged_at !== null;
+
+export function metBy(task: Task, prs: PrState[]): string[] {
+  const merged = new Set(prs.filter(isMerged).map((pr) => pr.number));
+  const settled = merged.size > 0 && prs.every((pr) => pr.state === "closed");
+  return pending(task).filter((key) => {
+    if (key === "allPrsMerged") return settled;
+    const n = prKey.exec(key)?.[1];
+    return n !== undefined && merged.has(Number(n));
+  });
+}
+
+export function decideSync(task: Task, prs: PrState[]): SyncAction {
   const meta = task.metadata;
-  const isMerged = (pr: PrState) => pr.merged_at !== null;
   const merged = prs.filter(isMerged).map((pr) => `#${pr.number}`);
   const closed = prs
     .filter((pr) => pr.state === "closed" && !isMerged(pr))
@@ -230,19 +240,20 @@ export function decideSync(
     meta.stuck === stuckReason(meta.closed);
   if (live.length === 0) {
     if (meta.refs.length > 0) return { kind: "none" };
-    if (merged.length > 0) {
-      if (!deploys) return { kind: "close", merged };
-      return hasLabel(task, labels.deploy)
+    const keys = pending(task);
+    const lost = closed.filter((n) => keys.includes(`pr${n.slice(1)}`));
+    if (merged.length > 0 && lost.length === 0) {
+      return meta.merged.join(" ") === merged.join(" ")
         ? { kind: "none" }
-        : { kind: "await-deploy", merged };
+        : { kind: "await", merged };
     }
-    return meta.closed.join(" ") === closed.join(" ")
+    const unmerged = merged.length > 0 ? lost : closed;
+    return meta.closed.join(" ") === unmerged.join(" ")
       ? { kind: "none" }
-      : { kind: "stuck", closed };
+      : { kind: "stuck", closed: unmerged };
   }
   const review =
     ready !== null &&
-    !hasLabel(task, labels.review) &&
     meta.synced_review !== ready &&
     (task.status === "in_progress" || syncStuck);
   if (!syncStuck && !review) return { kind: "none" };
@@ -292,7 +303,9 @@ export class Store {
   }
 
   json<T extends z.ZodType>(schema: T, ...args: string[]): z.output<T> {
-    return schema.parse(JSON.parse(this.bd(...args, "--json")));
+    const parsed = schema.safeParse(JSON.parse(this.bd(...args, "--json")));
+    if (!parsed.success) fail(z.prettifyError(parsed.error));
+    return parsed.data;
   }
 
   update(id: string, { status, add, remove, unset, set }: Change): void {
@@ -386,24 +399,57 @@ async function fetchPr(url: string): Promise<PrState | string> {
   }
 }
 
-function apply(store: Store, id: string, action: SyncAction): void {
+const asCriteria = (keys: string[]) =>
+  Object.fromEntries(keys.map((k) => [k, true as const]));
+
+export function acceptReason(merged: string[], met: string[]): string {
+  const parts = [
+    ...(merged.length > 0 ? [`Merged as ${merged.join(" ")}`] : []),
+    ...met.filter((k) => !isPrKey(k)),
+  ];
+  return parts.length > 0 ? parts.join(", ") : "Accepted";
+}
+
+function meet(
+  store: Store,
+  task: Task,
+  met: string[],
+  merged = task.metadata.merged
+): Task | null {
+  const rest = pending(task).filter((k) => !met.includes(k));
+  const acceptWhen = asCriteria(rest);
+  const childWork = rest.length > 0 && rest.every((k) => prKey.test(k));
+  store.update(task.id, {
+    remove: childWork ? [labels.user] : [],
+    set: { acceptWhen },
+  });
+  if (rest.length > 0) {
+    return { ...task, metadata: { ...task.metadata, acceptWhen } };
+  }
+  const reason = acceptReason(merged, met);
+  store.bd("close", task.id, "--force", "-r", reason);
+  const said = reason[0]!.toLowerCase() + reason.slice(1);
+  console.log(`${task.id}: done, ${said}`);
+  return null;
+}
+
+const withCriteria = (task: Task, keys: string[]) =>
+  asCriteria(uniq([...pending(task), ...keys]));
+
+function apply(store: Store, task: Task, action: SyncAction): void {
+  const id = task.id;
   switch (action.kind) {
-    case "await-deploy": {
+    case "await": {
       const merged = action.merged.join(" ");
+      const left = pending(task);
       store.update(id, {
         status: "in_progress",
-        add: [labels.deploy],
-        remove: [labels.review],
+        add: left.some((k) => prKey.test(k)) ? [] : [labels.user],
         unset: ["stuck", "closed"],
         set: { merged: action.merged },
       });
-      console.log(`${id}: merged as ${merged}, awaits deploy`);
-      return;
-    }
-    case "close": {
-      const merged = action.merged.join(" ");
-      store.bd("close", id, "--force", "-r", `Merged as ${merged}`);
-      console.log(`${id}: done, merged as ${merged}`);
+      const keys = left.join(" ");
+      console.log(`${id}: merged as ${merged}, awaits ${keys}`);
       return;
     }
     case "stuck": {
@@ -422,7 +468,7 @@ function apply(store: Store, id: string, action: SyncAction): void {
       }
       if (action.ready !== null) {
         store.update(id, {
-          add: [labels.review],
+          add: [labels.user],
           set: { synced_review: action.ready },
         });
         console.log(`${id}: ready for review, ${action.ready}`);
@@ -445,14 +491,19 @@ async function sync(store: Store): Promise<boolean> {
   if (token("PERSONAL_ACCESS_TOKEN") === "")
     fail("PERSONAL_ACCESS_TOKEN is empty, or zsh -ic could not read it");
   store.wake();
-  const kv = store.json(z.record(z.string(), z.unknown()), "kv", "list");
-  const deploys = (task: Task) => `deploys:${repoOf(task)}` in kv;
   let ok = true;
   for (const task of store.all()) {
     if (task.status === "deferred" || syncedPrs(task).length === 0) continue;
     const prs = await readPrs(task);
-    if (prs === null) ok = false;
-    else apply(store, task.id, decideSync(task, prs, deploys(task)));
+    if (prs === null) {
+      ok = false;
+      continue;
+    }
+    const met = metBy(task, prs);
+    const merged = prs.filter(isMerged).map((pr) => `#${pr.number}`);
+    const done = met.length > 0 || pending(task).length === 0;
+    const left = done ? meet(store, task, met, merged) : task;
+    if (left !== null) apply(store, left, decideSync(left, prs));
   }
   return ok;
 }
@@ -461,16 +512,21 @@ function review(store: Store, id: string, target: string): void {
   if (!/\S/.test(target) || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(target)) {
     fail("a ref is one line of text");
   }
-  const { prs, refs } = store.show(id).metadata;
+  const task = store.show(id);
+  const { prs, refs } = task.metadata;
   const pr = githubPr.exec(target)?.[0];
+  const acceptWhen = withCriteria(task, [pr ? "allPrsMerged" : "reviewed"]);
   store.update(id, {
     status: "in_progress",
-    add: [labels.review],
-    remove: [labels.deploy],
+    add: [labels.user],
     unset: ["stuck"],
     set: pr
-      ? { prs: [...prs.filter((u) => u !== pr), pr], synced_review: pr }
-      : { refs: uniq([...refs, target]) },
+      ? {
+          acceptWhen,
+          prs: [...prs.filter((u) => u !== pr), pr],
+          synced_review: pr,
+        }
+      : { acceptWhen, refs: uniq([...refs, target]) },
   });
 }
 
@@ -578,34 +634,40 @@ export function program(scope: string): Command {
     "work awaits the user's review: a PR URL, doc link, branch@sha or file path",
     (id, ref) => review(store, id, ref)
   );
-  command("rework <id>", "the user sent it back to the child", (id) =>
-    store.update(id, { remove: [labels.review, labels.deploy, labels.parked] })
-  );
+  command("rework <id>", "the user sent it back to the child", (id) => {
+    if (repoOf(store.show(id)) === null) {
+      fail(`${id} is a user task: close it with task done`);
+    }
+    store.update(id, { remove: [labels.user, labels.parked] });
+  });
   command("done <id> [reason]", "close it", (id, reason) =>
     store.bd("close", id, "--force", ...flags("-r", [reason]))
   );
   command(
-    "deploys <repo> <state>",
-    "on or off: the repo's merged tasks wait for deployed",
-    (repo, state) => {
-      if (state !== "on" && state !== "off") {
-        fail(`deploys takes on or off, not ${state}`);
-      }
-      const key = `deploys:${repoLabel(repo)}`;
-      if (state === "on") store.bd("kv", "set", key, "1");
-      else store.bd("kv", "clear", key);
+    "await <id> <key>",
+    `it closes only once <key> is met too: ${keyHelp}`,
+    (id, key) => {
+      if (!isAcceptKey(key)) fail(`unknown key ${key}: use ${keyHelp}`);
+      const acceptWhen = withCriteria(store.show(id), [key]);
+      store.update(id, { set: { acceptWhen } });
     }
   );
-  command("deployed <id>", "its merged work is deployed: close it", (id) => {
-    const task = store.show(id);
-    if (!hasLabel(task, labels.deploy)) {
-      fail(
-        `${id} does not await a deploy: run task sync, or close it with task done`
-      );
+  command(
+    "met <id> <key>",
+    "<key> is met: close it once nothing else is pending",
+    (id, key) => {
+      const task = store.show(id);
+      const keys = pending(task);
+      if (!keys.includes(key)) {
+        const left = keys.join(" ") || "nothing";
+        fail(`${id} does not await ${key}: it awaits ${left}`);
+      }
+      const left = meet(store, task, [key]);
+      if (left !== null) {
+        console.log(`${id}: awaits ${pending(left).join(" ")}`);
+      }
     }
-    const merged = task.metadata.merged.join(" ");
-    store.bd("close", id, "--force", "-r", `Merged as ${merged}, deployed`);
-  });
+  );
   command("list", "the task list, as markdown", () => {
     const repos = repoUrls(store.all());
     store.wake();
