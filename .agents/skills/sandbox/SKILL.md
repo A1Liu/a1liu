@@ -16,7 +16,14 @@ usage. Inside:
   tracking fail: push with `git push origin <branch>`.
 - `CLAUDE_CONFIG_DIR` is the config dir. It sees the user's `CLAUDE.md`,
   `settings.json`, `hooks`, `skills` and `agents` read-only, and keeps its own
-  login, sessions and transcripts. A new config dir starts logged out.
+  sessions and transcripts.
+- Login: `wrap` copies the user's access token into the config dir, without
+  the refresh token, and copies it again each minute while the command runs.
+  A refresh token works only once, so a copy of it would log the user out
+  when either side refreshed. The copy expires with the user's own access
+  token: if no session outside the sandbox refreshes that in time, the child
+  fails to authenticate until one does. After `/login` in the child, it keeps
+  its own login, and `wrap` leaves that alone.
 - Hidden: `~/.claude` except its `hooks`, `~/.claude.json`,
   `~/.local/share/claude` except the command itself, the other children's
   config dirs, `~/.local/share/orchestrator`, `/run/user/<uid>` and the

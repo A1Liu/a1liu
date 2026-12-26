@@ -32,6 +32,24 @@ bind() {
   args+=("$1" "$2" "$2")
 }
 
+seed() {
+  local target="$1/.credentials.json" copy
+  [ -f "$HOME/.claude/.credentials.json" ] || return 0
+  [ ! -e "$target" ] || [ -f "$target" ] || [ -L "$target" ] || return 0
+  if [ -f "$target" ] && [ ! -L "$target" ] \
+    && jq -e '.claudeAiOauth.refreshToken // "" | length > 0' "$target" >/dev/null 2>&1; then
+    return 0
+  fi
+  copy=$(mktemp "$1/.credentials.XXXXXX") || return 0
+  if jq -e '{claudeAiOauth: (.claudeAiOauth | del(.refreshToken, .refreshTokenExpiresAt))}
+      | select(.claudeAiOauth.accessToken)' "$HOME/.claude/.credentials.json" >"$copy" 2>/dev/null \
+    && { [ -L "$target" ] || ! cmp -s "$copy" "$target"; }; then
+    mv -fT "$copy" "$target" || rm -f "$copy"
+  else
+    rm -f "$copy"
+  fi
+}
+
 child() {
   local worktree config cache="$HOME/.cache/claude-children" common gitdir real name
   worktree=$(realpath -e "$1") config=$(realpath -m "$2")
@@ -47,6 +65,7 @@ child() {
   real=$(readlink -f "$(command -v "$1")") || { echo "no command $1" >&2; exit 1; }
 
   mkdir -p "$HOME/.local/share/claude-children"
+  chmod 700 "$HOME/.local/share/claude-children"
   for path in "$HOME/.claude" "$HOME/.claude.json" "$HOME/.local/share/claude" \
     "$HOME/.local/share/claude-children" "$HOME/.local/share/orchestrator" "/run/user/$uid" /run/dbus; do
     hide "$path"
@@ -55,6 +74,7 @@ child() {
   [ ! -d "$HOME/.claude/hooks" ] || bind --ro-bind "$HOME/.claude/hooks"
 
   mkdir -p "$config" "$cache"
+  chmod 700 "$config"
   bind --bind "$config"
   for name in CLAUDE.md settings.json hooks skills agents; do
     [ -e "$HOME/.claude/$name" ] || continue
@@ -75,7 +95,21 @@ child() {
   done
   bind --bind "$gitdir"
 
-  exec "$bwrap" "${args[@]}" \
+  seed "$config"
+  (
+    trap '' INT QUIT TSTP
+    trap 'kill "$nap" 2>/dev/null; exit 0' TERM
+    exec </dev/null >/dev/null 2>&1
+    while kill -0 "$$" 2>/dev/null; do
+      sleep 60 &
+      nap=$!
+      wait "$nap"
+      seed "$config"
+    done
+  ) &
+  refresher=$!
+  trap 'kill "$refresher" 2>/dev/null' EXIT
+  "$bwrap" "${args[@]}" \
     --chdir "$worktree" \
     --unsetenv TMUX --unsetenv TMUX_PANE --unsetenv SSH_AUTH_SOCK --unsetenv DBUS_SESSION_BUS_ADDRESS \
     --setenv XDG_RUNTIME_DIR "/run/user/$uid" \
