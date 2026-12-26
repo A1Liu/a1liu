@@ -13,7 +13,7 @@ child() {
   shift
   common=$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
     || { echo "not a git worktree: $worktree" >&2; exit 1; }
-  mkdir -p "$cache"
+  mkdir -p "$cache" "$HOME/.local/share/claude-children"
   "$here/settings" \
     --write "$common" --deny-write "$common/config" --deny-write "$common/hooks" \
     --write "$cache" --env "XDG_CACHE_HOME=$cache" \

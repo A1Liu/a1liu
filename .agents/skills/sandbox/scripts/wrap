@@ -42,16 +42,19 @@ child() {
   [ $# -ge 1 ] || usage
   real=$(readlink -f "$(command -v "$1")") || { echo "no command $1" >&2; exit 1; }
 
+  mkdir -p "$HOME/.local/share/claude-children"
   for path in "$HOME/.claude" "$HOME/.claude.json" "$HOME/.local/share/claude" \
-    "$HOME/.local/share/orchestrator" "/run/user/$uid" /run/dbus; do
+    "$HOME/.local/share/claude-children" "$HOME/.local/share/orchestrator" "/run/user/$uid" /run/dbus; do
     hide "$path"
   done
   bind --ro-bind "$real"
+  [ ! -d "$HOME/.claude/hooks" ] || bind --ro-bind "$HOME/.claude/hooks"
 
   mkdir -p "$config" "$cache"
   bind --bind "$config"
   for name in CLAUDE.md settings.json hooks skills agents; do
     [ -e "$HOME/.claude/$name" ] || continue
+    [ ! -L "$config/$name" ] || rm "$config/$name"
     [ -e "$config/$name" ] || { [ -d "$HOME/.claude/$name" ] && mkdir "$config/$name" || touch "$config/$name"; }
     args+=(--ro-bind "$(readlink -f "$HOME/.claude/$name")" "$config/$name")
   done

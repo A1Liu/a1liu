@@ -216,6 +216,10 @@ session_dir() {
   [ -z "$transcript" ] || jq -Rrn 'first(inputs | fromjson? | .cwd // empty)' "$transcript" 2>/dev/null || true
 }
 
+has_transcript() {
+  [ -n "$(find "$1" -maxdepth 2 -name "$2.jsonl" -print -quit 2>/dev/null)" ]
+}
+
 sandbox() {
   local value
   [ "$name" != "$orchestrator" ] || return 0
@@ -236,7 +240,10 @@ sandbox_settings() {
 
 launch() {
   local mode="$1" run="$2" id="$3" prompt="${4:-}" settings="${5:-}" jail=""
-  [ "${6:-}" != full ] || jail="$jails/$name"
+  if [ "${6:-}" = full ]; then
+    jail="$jails/$name"
+    rm -f "$jail"/sessions/*.json
+  fi
   tmux has-session -t "=$tmux_session" 2>/dev/null || tmux new-session -d -s "$tmux_session" 9>&-
   tmux new-window -d -t "$tmux_session:" -n "$name" -c "$run" \
     -e "CHILD_MODE=$mode" -e "CHILD_NAME=$label" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
@@ -316,6 +323,13 @@ resume() {
     [ -d "$run" ] || { echo "no worktree $run" >&2; exit 1; }
   fi
   mode=$(sandbox)
+  if [ "$mode" = full ] && has_transcript "$HOME/.claude/projects" "$id"; then
+    echo "session $id ran outside the full sandbox: resume it with the sandbox setting on or clear" >&2
+    exit 1
+  elif [ "$mode" != full ] && has_transcript "$jails/$name/projects" "$id"; then
+    echo "session $id ran in the full sandbox: resume it with the sandbox setting full" >&2
+    exit 1
+  fi
   settings=$(sandbox_settings "$mode" "$run")
   record "$id"
   launch resume "$run" "$id" "" "$settings" "$mode"

@@ -18,6 +18,7 @@ USAGE
 uid=$(id -u)
 write=() deny_write=() read=() hide=(
   "$HOME/.local/share/claude"
+  "$HOME/.local/share/claude-children"
   "$HOME/.claude/projects"
   "$HOME/.claude/sessions"
   "$HOME/.claude/history.jsonl"

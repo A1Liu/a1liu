@@ -26,7 +26,8 @@ start.
 
 - Commands write only the working directory and temp files.
 - Hidden from commands and file tools: Claude's own state (`~/.claude`
-  sessions, projects, history and credentials, and `~/.local/share/claude`),
+  sessions, projects, history and credentials, `~/.local/share/claude`, and
+  the full sandbox's config dirs in `~/.local/share/claude-children`),
   the user's tmux sockets, `/run/user/<uid>` and the system bus.
 - Commands reach only the default hosts: GitHub, the npm registry and the Nix
   cache.
@@ -49,8 +50,8 @@ session. Extra options pass through to `settings`.
 
 ## Wrap the whole process
 
-`scripts/wrap child <worktree> <config dir> -- <command>...` runs the command
-in bubblewrap, not only its Bash commands. Pass the preset's settings to the
+`scripts/wrap child` runs a whole command in bubblewrap, not only its Bash
+commands. Run `scripts/wrap` for its usage. Pass the preset's settings to the
 command too, for its host list. Inside:
 
 - The command writes only the worktree, the repo's git store, the config dir
@@ -59,8 +60,9 @@ command too, for its host list. Inside:
 - `CLAUDE_CONFIG_DIR` is the config dir. It sees the user's `CLAUDE.md`,
   `settings.json`, `hooks`, `skills` and `agents` read-only, and keeps its own
   login, sessions and transcripts. A new config dir starts logged out.
-- Hidden: `~/.claude`, `~/.claude.json`, `~/.local/share/claude` except the
-  command itself, `~/.local/share/orchestrator`, `/run/user/<uid>` and the
+- Hidden: `~/.claude` except its `hooks`, `~/.claude.json`,
+  `~/.local/share/claude` except the command itself, the other children's
+  config dirs, `~/.local/share/orchestrator`, `/run/user/<uid>` and the
   system bus. `/tmp` is empty and private, so no tmux or other socket there
   is reachable.
 - It has its own process, IPC and user namespaces, so it cannot see or signal
