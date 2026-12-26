@@ -571,9 +571,16 @@ export function program(scope: string): Command {
   command("go <id>", "the user gave the go", (id) =>
     store.update(id, { remove: [labels.todo] })
   );
-  command("hold <id>", "wait for the user's go again", (id) =>
-    store.update(id, { add: [labels.todo] })
-  );
+  command("hold <id>", "back to todo: wait for the user's go again", (id) => {
+    const task = store.show(id);
+    if (repoOf(task) === null) fail(`${id} is a user task: it has no go`);
+    store.update(id, {
+      status: isActive(task) ? "open" : undefined,
+      add: [labels.todo],
+      remove: [labels.user],
+      unset: task.metadata.stuck === undefined ? [] : ["stuck"],
+    });
+  });
   command("after <id> <blocker>", "wait until the blocker closes", (id, by) =>
     store.bd("dep", "add", id, by)
   );

@@ -611,6 +611,39 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
     cli("done", id);
   }, 60_000);
 
+  test("hold sends a started task back to todo", () => {
+    const id = cli("todo", "foo", "Hold it").out.trim();
+    cli("go", id);
+    cli("start", id, "1234", "https://claude.ai/code/session_H");
+    const pr = "https://github.com/o/foo/pull/9";
+    cli("review", id, pr);
+    cli("stuck", id, "waits on a key");
+    expect(cli("hold", id).code).toBe(0);
+    const shown = JSON.parse(bd("show", id, "--json"))[0];
+    expect(shown.status).toBe("open");
+    expect(shown.labels).toContain("todo");
+    expect(shown.labels).not.toContain("needs-user");
+    expect(shown.metadata).toMatchObject({
+      prs: [pr],
+      acceptWhen: { allPrsMerged: true },
+      session_id: "1234",
+    });
+    expect(shown.metadata.stuck).toBeUndefined();
+    expect(cli("list").out).toMatch(/## Todo\n\n(- .*\n)*- `[^`]+` Hold it/);
+    cli("go", id);
+    expect(cli("list").out).toMatch(/## In progress\n\n(- .*\n)*- `[^`]+` Hold it, .*, queued\n/);
+    cli("done", id);
+  }, 60_000);
+
+  test("hold refuses a user task", () => {
+    const id = cli("user", "Pick a color").out.trim();
+    expect(cli("hold", id)).toMatchObject({
+      code: 1,
+      err: `${id} is a user task: it has no go\n`,
+    });
+    cli("done", id);
+  }, 60_000);
+
   test("a PR reviewed again becomes the latest", () => {
     const id = cli("todo", "foo", "Twice").out.trim();
     for (const n of [5, 6, 5])
