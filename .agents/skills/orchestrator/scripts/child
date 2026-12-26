@@ -165,8 +165,8 @@ EOS
 
 running_children() {
   tmux list-sessions -F '#{session_name}' 2>/dev/null | grep '^orch-' | while read -r session; do
-    tmux list-panes -s -t "=$session" -F '#{window_name} #{pane_current_command}'
-  done | awk -v skip="$orchestrator" '$1 != skip && $2 != "zsh" && $2 != "bash"' | wc -l
+    tmux list-panes -s -t "=$session" -F '#{window_name} #{pane_current_command} #{@claude_home}'
+  done | awk -v skip="$orchestrator" '$1 != skip && $2 != "zsh" && ($2 != "bash" || $3 != "")' | wc -l
 }
 
 admit() {
@@ -194,11 +194,30 @@ has_branch() {
   git -C "$dir" show-ref -q --verify "refs/heads/$1"
 }
 
+jail_dir() {
+  echo "$jails/${name//\//:}"
+}
+
+bwraps() {
+  local pid
+  pid=$(tmux display-message -p -t "$(target "$1")" '#{pane_pid}')
+  pid=$(pgrep -n -P "$pid" -x bash) || return 0
+  pid=$(pgrep -n -P "$pid" -x bwrap) || return 0
+  echo "$pid"
+  pgrep -n -P "$pid" -x bwrap || true
+}
+
 live() {
   local file pid
   if [ -n "$2" ]; then
-    pgrep -u "$(id -u)" -f -- "--setenv CLAUDE_CONFIG_DIR $2( |\$)" >/dev/null
-    return
+    for pid in $(pgrep -u "$(id -u)" -x bwrap); do
+      tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | awk -v jail="$2" '
+        $0 == "--" { exit }
+        a == "--setenv" && b == "CLAUDE_CONFIG_DIR" && $0 == jail { found = 1; exit }
+        { a = b; b = $0 }
+        END { exit !found }' && return
+    done
+    return 1
   fi
   for file in "$HOME"/.claude/sessions/*.json; do
     [ -f "$file" ] || continue
@@ -215,7 +234,7 @@ of_repo() {
 
 session_dir() {
   local transcript
-  transcript=$(find "$HOME/.claude/projects" "$jails/$name/projects" -maxdepth 2 -name "$1.jsonl" -print -quit 2>/dev/null)
+  transcript=$(find "$HOME/.claude/projects" "$(jail_dir)/projects" -maxdepth 2 -name "$1.jsonl" -print -quit 2>/dev/null)
   [ -z "$transcript" ] || jq -Rrn 'first(inputs | fromjson? | .cwd // empty)' "$transcript" 2>/dev/null || true
 }
 
@@ -232,7 +251,7 @@ sandbox() {
     exit 1
   fi
   [ "$value" = on ] || { echo "the sandbox setting is $value: set it to on, or clear it" >&2; exit 1; }
-  echo "$jails/$name"
+  jail_dir
 }
 
 launch() {
@@ -321,7 +340,7 @@ resume() {
   if [ -n "$jail" ] && has_transcript "$HOME/.claude/projects" "$id"; then
     echo "session $id ran outside the sandbox: clear the sandbox setting to resume it" >&2
     exit 1
-  elif [ -z "$jail" ] && has_transcript "$jails/$name/projects" "$id"; then
+  elif [ -z "$jail" ] && has_transcript "$(jail_dir)/projects" "$id"; then
     echo "session $id ran in the sandbox: set the sandbox setting to on to resume it" >&2
     exit 1
   fi
@@ -355,15 +374,26 @@ trust() {
 }
 
 stop() {
+  local home attempt procs
   exists "$1" || { echo "no window $1" >&2; exit 1; }
+  home=$(claude_home "$1")
   tmux send-keys -t "$(target "$1")" Escape
   tmux send-keys -t "$(target "$1")" C-u
   tmux send-keys -t "$(target "$1")" /exit Enter
-  for _ in $(seq 30); do
+  for attempt in $(seq 30); do
     if [ "$(command_of "$1")" = zsh ]; then
       tmux kill-window -t "$(target "$1")"
       echo "stopped $1"
       return
+    fi
+    if [ "$home" != "$HOME/.claude" ]; then
+      case $attempt in
+        10)
+          procs=$(bwraps "$1")
+          [ -z "$procs" ] || pgrep -P "$(tail -1 <<<"$procs")" | xargs -r kill -TERM 2>/dev/null || true
+          ;;
+        20) bwraps "$1" | xargs -r kill -KILL 2>/dev/null || true ;;
+      esac
     fi
     sleep 2
   done
