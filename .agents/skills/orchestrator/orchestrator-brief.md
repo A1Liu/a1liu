@@ -37,8 +37,8 @@ does not count as a child.
   requests to the user.
 - Never post as the user, push to someone else's branch, or touch shared state
   (CI variables, shared databases) without their approval.
-- Work one task at a time per repo. A task in review or awaiting acceptance
-  does not hold its repo. Use a fork subagent for a quick side task
+- Work one task at a time per repo. A task that waits on the user does not
+  hold its repo. Use a fork subagent for a quick side task
   that needs your context.
 - Message sessions on this machine with `SendMessage`, addressed by the name
   `ListAgents` shows; sessions rename themselves, so check it first. Pass

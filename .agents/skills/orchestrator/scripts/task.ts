@@ -8,7 +8,6 @@ import { z } from "zod";
 export const labels = {
   user: "needs-user",
   todo: "todo",
-  review: "review",
   parked: "parked",
 } as const;
 
@@ -71,8 +70,6 @@ const sections = [
   ["todo", "Todo"],
   ["blocked", "Blocked"],
   ["progress", "In progress"],
-  ["review", "Ready for review"],
-  ["accept", "Awaiting acceptance"],
   ["backlog", "Backlog"],
 ] as const;
 
@@ -90,25 +87,9 @@ const isActive = (task: Task) =>
   ["in_progress", "hooked", "blocked"].includes(task.status);
 
 export function pending(task: Task): string[] | null {
-  const { acceptWhen, prs, refs } = task.metadata;
-  if (acceptWhen !== undefined) return Object.keys(acceptWhen);
-  const keys = [
-    ...(prs.length > 0 ? ["allPrsMerged"] : []),
-    ...(refs.length > 0 ? ["reviewed"] : []),
-  ];
-  return keys.length > 0 ? keys : null;
+  const { acceptWhen } = task.metadata;
+  return acceptWhen === undefined ? null : Object.keys(acceptWhen);
 }
-
-const awaitsAcceptance = (task: Task) => {
-  const keys = pending(task) ?? [];
-  const { prs, refs } = task.metadata;
-  return (
-    task.status !== "closed" &&
-    keys.length > 0 &&
-    !keys.some((k) => isPrKey(k) || k === "reviewed") &&
-    prs.length + refs.length > 0
-  );
-};
 
 export const blockersOf = (blocked: Blocked[]) =>
   new Map(blocked.map((b) => [b.id, b.blocked_by]));
@@ -120,8 +101,6 @@ export function category(
   if (task.status === "deferred") return "backlog";
   if (hasLabel(task, labels.user)) return "user";
   if (task.status === "blocked") return "blocked";
-  if (hasLabel(task, labels.review)) return "review";
-  if (awaitsAcceptance(task)) return "accept";
   if (hasLabel(task, labels.todo)) return "todo";
   if ((blockers.get(task.id) ?? []).length > 0) return "blocked";
   if (isActive(task) || task.status === "open") return "progress";
@@ -134,16 +113,8 @@ const visible = (all: Task[]) => all.filter((t) => t.status !== "pinned");
 export function next(all: Task[], blocked: Blocked[]): string[] {
   const blockers = blockersOf(blocked);
   const tasks = visible(all);
-  const holds = [labels.user, labels.review];
   const busy = new Set(
-    tasks
-      .filter(
-        (t) =>
-          isActive(t) &&
-          !holds.some((l) => hasLabel(t, l)) &&
-          !awaitsAcceptance(t)
-      )
-      .map(repoOf)
+    tasks.filter((t) => isActive(t) && !hasLabel(t, labels.user)).map(repoOf)
   );
   const ready = tasks.filter(
     (t) =>
@@ -166,10 +137,6 @@ function prText(url: string): string {
   return m ? `${m[1]}#${m[2]}` : "PR";
 }
 
-const ref = (task: Task) =>
-  `\`${task.id}\` ` +
-  link(task.title, task.metadata.prs.at(-1) ?? task.metadata.session_url);
-
 export function list(
   all: Task[],
   blocked: Blocked[],
@@ -177,18 +144,14 @@ export function list(
 ): string {
   const blockers = blockersOf(blocked);
   const tasks = visible(all);
-  const byId = new Map(all.map((t) => [t.id, t]));
-  const blocker = (id: string) => {
-    const found = byId.get(id);
-    return found ? ref(found) : `\`${id}\` closed`;
-  };
+  const ids = (list: string[]) => list.map((id) => `\`${id}\``).join(", ");
   const line = (t: Task): string => {
     const repo = repoOf(t);
     const { session_url, stuck, prs, refs } = t.metadata;
     const by = blockers.get(t.id) ?? [];
-    const blocks = tasks.filter((o) =>
-      (blockers.get(o.id) ?? []).includes(t.id)
-    );
+    const blocks = tasks
+      .filter((o) => (blockers.get(o.id) ?? []).includes(t.id))
+      .map((o) => o.id);
     const awaits = (pending(t) ?? []).filter((k) => k !== "allPrsMerged");
     return [
       `- \`${t.id}\` ${t.title}`,
@@ -204,23 +167,20 @@ export function list(
       ...(t.status === "deferred" && t.defer_until
         ? [`until ${t.defer_until.slice(0, 10)}`]
         : []),
-      ...(by.length > 0 ? ["blocked by " + by.map(blocker).join(", ")] : []),
-      ...(blocks.length > 0 ? ["blocks " + blocks.map(ref).join(", ")] : []),
+      ...(by.length > 0 ? [`blocked by ${ids(by)}`] : []),
+      ...(blocks.length > 0 ? [`blocks ${ids(blocks)}`] : []),
       ...(t.status === "open" && category(t, blockers) === "progress"
         ? ["queued"]
         : []),
     ].join(", ");
   };
   const groups = Map.groupBy(tasks, (t) => category(t, blockers));
-  const count = (c: Category) => (groups.get(c) ?? []).length;
-  const summary = sections
-    .map(([c, name]) => `- ${name}: ${count(c)}`)
+  return sections
+    .map(([c, name]) => {
+      const lines = ordered(groups.get(c) ?? []).map(line);
+      return `## ${name}\n\n${lines.length > 0 ? lines.join("\n") : "None."}\n`;
+    })
     .join("\n");
-  const body = sections.map(([c, name]) => {
-    const lines = ordered(groups.get(c) ?? []).map(line);
-    return `## ${name}\n\n${lines.length > 0 ? lines.join("\n") : "None."}\n`;
-  });
-  return [`## Summary\n\n${summary}\n`, ...body].join("\n");
 }
 
 export const httpsUrl = (remote: string) =>
@@ -236,7 +196,7 @@ const githubPr =
 
 export type SyncAction =
   | { kind: "none" }
-  | { kind: "await"; merged: string[]; review: boolean }
+  | { kind: "await"; merged: string[] }
   | { kind: "stuck"; closed: string[] }
   | { kind: "open"; unstick: boolean; ready: string | null };
 
@@ -279,7 +239,7 @@ export function decideSync(task: Task, prs: PrState[]): SyncAction {
     if (merged.length > 0 && lost.length === 0) {
       return meta.merged.join(" ") === merged.join(" ")
         ? { kind: "none" }
-        : { kind: "await", merged, review: keys.includes("reviewed") };
+        : { kind: "await", merged };
     }
     const unmerged = merged.length > 0 ? lost : closed;
     return meta.closed.join(" ") === unmerged.join(" ")
@@ -288,7 +248,7 @@ export function decideSync(task: Task, prs: PrState[]): SyncAction {
   }
   const review =
     ready !== null &&
-    !hasLabel(task, labels.review) &&
+    !hasLabel(task, labels.user) &&
     meta.synced_review !== ready &&
     (task.status === "in_progress" || syncStuck);
   if (!syncStuck && !review) return { kind: "none" };
@@ -451,10 +411,7 @@ function meet(
 ): Task | null {
   const rest = (pending(task) ?? []).filter((k) => !met.includes(k));
   const acceptWhen = asCriteria(rest);
-  store.update(task.id, {
-    remove: met.includes("reviewed") ? [labels.review] : [],
-    set: { acceptWhen },
-  });
+  store.update(task.id, { set: { acceptWhen } });
   if (rest.length > 0) {
     return { ...task, metadata: { ...task.metadata, acceptWhen } };
   }
@@ -475,13 +432,14 @@ function apply(store: Store, task: Task, action: SyncAction): void {
   switch (action.kind) {
     case "await": {
       const merged = action.merged.join(" ");
+      const left = pending(task) ?? [];
       store.update(id, {
         status: "in_progress",
-        remove: action.review ? [] : [labels.review],
+        add: left.some((k) => prKey.test(k)) ? [] : [labels.user],
         unset: ["stuck", "closed"],
         set: { merged: action.merged },
       });
-      const keys = (pending(task) ?? []).join(" ");
+      const keys = left.join(" ");
       console.log(`${id}: merged as ${merged}, awaits ${keys}`);
       return;
     }
@@ -489,6 +447,7 @@ function apply(store: Store, task: Task, action: SyncAction): void {
       const reason = stuckReason(action.closed);
       store.update(id, {
         status: "blocked",
+        remove: [labels.user],
         set: { stuck: reason, closed: action.closed },
       });
       console.log(`${id}: stuck, ${reason}`);
@@ -501,7 +460,7 @@ function apply(store: Store, task: Task, action: SyncAction): void {
       }
       if (action.ready !== null) {
         store.update(id, {
-          add: [labels.review],
+          add: [labels.user],
           set: { synced_review: action.ready },
         });
         console.log(`${id}: ready for review, ${action.ready}`);
@@ -551,7 +510,7 @@ function review(store: Store, id: string, target: string): void {
   addCriteria(store, task, [pr ? "allPrsMerged" : "reviewed"]);
   store.update(id, {
     status: "in_progress",
-    add: [labels.review],
+    add: [labels.user],
     unset: ["stuck"],
     set: pr
       ? { prs: [...prs.filter((u) => u !== pr), pr], synced_review: pr }
@@ -664,7 +623,7 @@ export function program(scope: string): Command {
     (id, ref) => review(store, id, ref)
   );
   command("rework <id>", "the user sent it back to the child", (id) =>
-    store.update(id, { remove: [labels.review, labels.parked] })
+    store.update(id, { remove: [labels.user, labels.parked] })
   );
   command("done <id> [reason]", "close it", (id, reason) =>
     store.bd("close", id, "--force", ...flags("-r", [reason]))
