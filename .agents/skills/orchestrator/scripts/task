@@ -17,7 +17,8 @@ usage: task <scope> <command>
   start <id> <session id> <link>       a child session works on it
   session <id>                         the child's session id and link
   stuck <id> <reason>                  the child cannot go on
-  review <id> <PR URL>                 work awaits the user's review
+  review <id> <PR URL | ref>           work awaits the user's review; a ref is
+                                       a doc link, branch@sha or file path
   rework <id>                          the user sent it back to the child
   done <id> [reason]                   close it
   list                                 the task list, as markdown
@@ -116,6 +117,9 @@ sync_task() {
       open=1
     fi
   done
+  if [ -z "$ready" ] && [ "$open" = 0 ] && [ "$(field .has_refs)" = true ]; then
+    return
+  fi
   if [ -z "$ready" ] && [ "$open" = 0 ] && [ ${#merged[@]} -gt 0 ]; then
     tasks close "$id" --force -r "Merged as ${merged[*]}" >/dev/null
     echo "$id: done, merged as ${merged[*]}"
@@ -212,9 +216,21 @@ case "$command" in
     ;;
   review)
     need $# 2
-    tasks update "$1" -s in_progress --add-label "$review_label" --unset-metadata stuck \
-      --external-ref "$2" --append-notes "pr: $2" >/dev/null
-    tasks update "$1" --metadata "$(metadata --arg synced_review "$2")" >/dev/null
+    pr=""
+    if [[ "$2" =~ ^(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+)([/?#].*)?$ ]]; then
+      pr=${BASH_REMATCH[1]}
+    elif [[ "$2" =~ ^https://[^[:space:]]+/(pull|merge_requests)/[0-9]+([/?#][^[:space:]]*)?$ ]]; then
+      pr=$2
+    fi
+    if [ -n "$pr" ]; then
+      tasks update "$1" -s in_progress --add-label "$review_label" --unset-metadata stuck \
+        --external-ref "$pr" --append-notes "pr: $pr" >/dev/null
+      tasks update "$1" --metadata "$(metadata --arg synced_review "$pr")" >/dev/null
+    else
+      [[ "$2" = *[![:space:]]* && "$2" != *[[:cntrl:]]* ]] || usage
+      tasks update "$1" -s in_progress --add-label "$review_label" --unset-metadata stuck \
+        --append-notes "ref: $2" >/dev/null
+    fi
     ;;
   rework)
     need $# 1

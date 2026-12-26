@@ -66,8 +66,9 @@ the task with that real path, so one repo has one label.
 | A child starts or resumes | `start <task> <session id> <link>` |
 | A child cannot go on | `stuck <task> "<reason>"` |
 | A child opens or updates its PR | `review <task> <PR URL>` |
+| A child finishes work that is not a PR | `review <task> "<ref>"`: a doc link, `branch@sha` or file path |
 | The user sends it back | `rework <task>`, then message the child |
-| The user says the task is finished | `done <task> ["<one line>"]`. An open PR is not done; `sync` closes a task whose PR merged |
+| The user says the task is finished | `done <task> ["<one line>"]`. An open PR is not done; `sync` closes a task whose PR merged, and leaves a task with a ref to `done` |
 
 ## Each time you wake
 

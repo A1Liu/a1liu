@@ -29,6 +29,8 @@ def pr_links:
   [((.notes // "") | scan("pr: (\\S+)") | .[0]), (.external_ref // "")]
   | map(select(startswith("https://"))) | dedupe;
 def prs: pr_links[] | link(capture("/(?<r>[^/]+)/pull/(?<n>[0-9]+)") // {} | if .n then "\(.r)#\(.n)" else "PR" end; .);
+def review_refs: [(.notes // "") | scan("(?m)^ref: (.+)$") | .[0]] | dedupe;
+def review_ref_links: review_refs[] | if startswith("https://") then link("ref"; .) else "`\(.)`" end;
 def session: .metadata.session_url // empty | link("session"; .);
 def ref: "`\(.id)` " + link(.title; pr_url // .metadata.session_url);
 def row: "- `\(.id)` \(.title)";
@@ -41,7 +43,7 @@ def list:
       . as $t
       | ([row]
          + [repo // empty | link(.; $repos[.])]
-         + [session] + [prs]
+         + [session] + [prs] + [review_ref_links]
          + [.metadata.stuck // empty | "stuck: \(.)"]
          + [$blockers[.id] // [] | select(length > 0)
             | "blocked by " + (map($by_id[.] // { id: ., title: "closed" } | ref) | join(", "))]
@@ -70,5 +72,5 @@ def pr_rows:
   | { id, status, review: has_label($review),
       sync_stuck: (.status == "blocked" and (.metadata.synced_closed // "") != "" and .metadata.stuck == .metadata.synced_closed),
       synced_closed: (.metadata.synced_closed // ""), synced_review: (.metadata.synced_review // ""),
-      urls: pr_urls }
+      urls: pr_urls, has_refs: (review_refs | length > 0) }
   | select(.urls | length > 0);
