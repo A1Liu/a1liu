@@ -72,7 +72,7 @@ onboard() {
 }
 
 child() {
-  local repo worktree config cache common gitdir back command real name var
+  local repo worktree config cache common gitdir back command real name var kept
   repo=$(realpath -e "$1") worktree=$(realpath -e "$2") config=$(realpath -m "$3")
   if ! common=$(timeout 5 git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
     || ! gitdir=$(timeout 5 git -C "$worktree" rev-parse --absolute-git-dir); then
@@ -96,7 +96,7 @@ child() {
   local -A passed=()
   for var in PATH HOME USER LOGNAME SHELL HOSTNAME TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION \
     LANG LC_ALL LC_CTYPE TZ LS_COLORS EDITOR VISUAL GIT_EDITOR NODE_OPTIONS COREPACK_ENABLE_AUTO_PIN \
-    NIX_PROFILES NIX_PATH NIX_SSL_CERT_FILE SSL_CERT_FILE LOCALE_ARCHIVE XDG_DATA_DIRS PERSONAL_ACCESS_TOKEN; do
+    NIX_PROFILES NIX_PATH NIX_SSL_CERT_FILE SSL_CERT_FILE LOCALE_ARCHIVE XDG_DATA_DIRS PERSONAL_ACCESS_TOKEN GH_TOKEN; do
     passed[$var]=1
   done
   real=$(readlink -f "$command")
@@ -106,11 +106,17 @@ child() {
   for path in "$HOME" "/run/user/$uid" /run/dbus; do
     hide "$path"
   done
-  for path in .nix-profile .local/state/nix/profiles .config/nix .gitconfig .gitconfig.local .gitignore_global; do
+  kept=(.nix-profile .local/state/nix/profiles .config/nix .gitconfig .gitconfig.local .gitignore_global)
+  for path in "${kept[@]}"; do
     keep "$HOME/$path"
   done
   bind --ro-bind "$real"
-  [ "$command" = "$real" ] || args+=(--ro-bind "$real" "$command")
+  if [[ "$command" = "$HOME/"* ]] && [ "$command" != "$real" ]; then
+    for path in "${kept[@]}"; do
+      [[ "$command" != "$HOME/$path"* ]] || break
+    done
+    [[ "$command" = "$HOME/$path"* ]] || args+=(--symlink "$real" "$command")
+  fi
   [ ! -d "$HOME/.claude/hooks" ] || bind --ro-bind "$HOME/.claude/hooks"
 
   mkdir -p "$config" "$cache"
@@ -151,11 +157,13 @@ child() {
   refresher=$!
   trap 'kill "$refresher" 2>/dev/null' EXIT
   (
+    drop=()
     while IFS= read -r -d '' var; do
       var=${var%%=*}
-      [ -n "${passed[$var]:-}" ] || export -n "${var?}"
+      [ -n "${passed[$var]:-}" ] || drop+=(-u "$var")
     done < <(env -0)
-    exec "$bwrap" "${args[@]}" \
+    if [ -n "${PERSONAL_ACCESS_TOKEN:-}" ]; then export GH_TOKEN=$PERSONAL_ACCESS_TOKEN; else drop+=(-u GH_TOKEN); fi
+    exec env "${drop[@]}" "$bwrap" "${args[@]}" \
       --chdir "$worktree" \
       --setenv XDG_RUNTIME_DIR "/run/user/$uid" \
       --setenv CLAUDE_CONFIG_DIR "$config" \

@@ -40,8 +40,11 @@ usage. Inside:
   or other socket there is reachable.
 - Environment: only a fixed list of variables passes in, such as `PATH`,
   `HOME`, the terminal, locale and nix ones, and one credential,
-  `PERSONAL_ACCESS_TOKEN`, for pushing. Other tokens in the user's
+  `PERSONAL_ACCESS_TOKEN`. `GH_TOKEN` is set to it, so `gh` and the user's
+  `gh` credential helper push with it. Other tokens in the user's
   environment stay out.
+- Nix runs installed tools, but cannot evaluate or build: its store and
+  database are read-only.
 - It has its own process, IPC and user namespaces, so it cannot see or signal
   the user's processes. It shares the network.
 
@@ -52,7 +55,8 @@ Each of these is its own change:
 - A private network with a host allow-list: the wrapped process shares the
   host network, so it reaches any host, and abstract Unix sockets stay
   reachable.
-- Token scoping: `PERSONAL_ACCESS_TOKEN` reaches every child unscoped.
+- Token scoping: `PERSONAL_ACCESS_TOKEN` reaches every child unscoped, and
+  repos that need another token, such as `NYCDSA_ACCESS_TOKEN`, get none.
 - Memory caps: a per-session cgroup limit.
 - A scope's own store for bare `bd`.
 - An orchestrator mode. A wrapped orchestrator cannot reach tmux, so it needs
