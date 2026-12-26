@@ -32,9 +32,4 @@ brief=${brief//"<repo rule>"/"$rule"}
 prompt="$HOME/.local/share/orchestrator/$scope/prompts/orchestrator.md"
 printf '%s\n' "$brief" > "$prompt"
 
-status=0
-out=$("$here/child" "$scope" start "$checkout" orchestrator "$prompt") || status=$?
-[ -z "$out" ] || echo "$out"
-id=$(sed -n 's/^id: //p' <<<"$out")
-[ -z "$id" ] || "$here/tasks" "$scope" kv set orchestrator-session "$id" >/dev/null
-exit "$status"
+exec "$here/child" "$scope" start orchestrator "$prompt"

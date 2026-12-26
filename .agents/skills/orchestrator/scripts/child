@@ -2,7 +2,17 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: child <scope> start <repo> <name> <prompt file> | resume <repo> <name> <id> | link|trust|stop <name>" >&2
+  cat >&2 <<'EOF'
+usage: child <scope> <command>, where <child> is orchestrator or a repo's main checkout;
+link, trust and stop also take a window name
+  start orchestrator <prompt file>
+  start <repo dir> <task id> <prompt file>
+                                 start the repo's child on branch <task id>
+  handoff <repo dir> <prompt file>
+                                 give the repo's running child its next task
+  resume <child> [<session id>]  by default, the session last recorded for it
+  link|trust|stop <child>
+EOF
   exit 2
 }
 
@@ -11,10 +21,31 @@ usage() {
 scope="$1"
 tmux_session="orch-$scope"
 orchestrator=orchestrator
+here=$(cd "$(dirname "$0")" && pwd)
 shift
 
-title() {
-  if [ "$1" = "$orchestrator" ]; then echo "$scope-orchestrator"; else echo "$1"; fi
+resolve() {
+  who=$1
+  if [ "$command" = link ] || [ "$command" = trust ] || [ "$command" = stop ] \
+    && [[ "$1" =~ ^[A-Za-z0-9_-]+$ ]] && [ "$1" != "$orchestrator" ]; then
+    name=$1 label=$1
+    return
+  fi
+  if [ "$1" = "$orchestrator" ]; then
+    name=$orchestrator label="$scope-orchestrator" key=orchestrator-session
+    dir=$(dirname "$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)")
+    return
+  fi
+  label=$("$here/repo" name "${1%"${1##*[!/]}"}") || exit 1
+  [ "$label" != "$orchestrator" ] || { echo "repo $label clashes with the orchestrator's window" >&2; exit 1; }
+  dir=$(realpath "$1")
+  [ "$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$dir/.git" ] \
+    || { echo "not a repo's main checkout: $1" >&2; exit 1; }
+  name=${label//./,} key="session:$label"
+}
+
+record() {
+  "$here/tasks" "$scope" kv set "$key" "$1" >/dev/null
 }
 
 target() {
@@ -94,7 +125,7 @@ link() {
     fi
     screen=$(dialog "$1")
     if grep -q 'Trust this folder?' <<<"$screen"; then
-      echo "waiting on a folder trust prompt: ask the user, then run: child $scope trust $1" >&2
+      echo "waiting on a folder trust prompt: ask the user, then run: child $scope trust $who" >&2
       return 1
     fi
     if [ -n "$screen" ]; then
@@ -103,7 +134,7 @@ link() {
     fi
     sleep 2
   done
-  echo "no link yet for $1: run child $scope link $1 later, or look for the session named $(title "$1") in claude.ai/code" >&2
+  echo "no link yet for $1: run child $scope link $who later, or look for the session named $label in claude.ai/code" >&2
   return 1
 }
 
@@ -128,80 +159,142 @@ running_children() {
 admit() {
   exec 9> "$HOME/.local/share/orchestrator/.child.lock"
   flock 9
-  if [ "$1" != "$orchestrator" ] && (( $(running_children) >= 2 )); then
+  if [ "$name" != "$orchestrator" ] && (( $(running_children) >= 2 )); then
     echo "wait: two children already running" >&2
     exit 1
   fi
-  "$(dirname "$0")/admit" >/dev/null
+  "$here/admit" >/dev/null
 }
 
-check() {
-  [ -d "$1" ] || { echo "no directory $1" >&2; exit 1; }
-  [[ "$2" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad name: $2" >&2; exit 1; }
-  [ "$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$(realpath "$1")/.git" ] \
-    || { echo "not a repo's main checkout: $1" >&2; exit 1; }
-  if exists "$2"; then
-    echo "window $2 already exists" >&2
+absent() {
+  if exists "$name"; then
+    echo "window $name already exists" >&2
     exit 1
   fi
 }
 
 worktree() {
-  local repo
-  repo=$(realpath "$1")
-  echo "$(dirname "$repo")/$(basename "$repo")-worktrees/$2"
+  echo "$dir-worktrees/$scope"
+}
+
+has_branch() {
+  git -C "$dir" show-ref -q --verify "refs/heads/$1"
+}
+
+live() {
+  local file pid
+  for file in "$HOME"/.claude/sessions/*.json; do
+    [ -f "$file" ] || continue
+    pid=$(basename "$file" .json)
+    [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null \
+      && [ "$(jq -r '.sessionId // empty' "$file" 2>/dev/null)" = "$1" ] && return
+  done
+  return 1
+}
+
+of_repo() {
+  [ -d "$1" ] && [ "$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$dir/.git" ]
+}
+
+session_dir() {
+  local transcript
+  transcript=$(find "$HOME/.claude/projects" -maxdepth 2 -name "$1.jsonl" -print -quit 2>/dev/null)
+  [ -z "$transcript" ] || jq -Rrn 'first(inputs | fromjson? | .cwd // empty)' "$transcript" 2>/dev/null || true
 }
 
 sandbox_settings() {
   local value
-  [ "$1" != "$orchestrator" ] || return 0
-  if ! value=$("$(dirname "$0")/tasks" "$scope" kv get sandbox 2>&1); then
+  [ "$name" != "$orchestrator" ] || return 0
+  if ! value=$("$here/tasks" "$scope" kv get sandbox 2>&1); then
     [ "$value" = "sandbox (not set)" ] && return 0
     echo "cannot read the sandbox setting: $value" >&2
     exit 1
   fi
   [ "$value" = on ] || { echo "the sandbox setting is $value: set it to on, or clear it" >&2; exit 1; }
-  "$(dirname "$0")/../../sandbox/scripts/preset" child "$2" --hide "$HOME/.local/share/orchestrator" | jq -c .
+  "$here/../../sandbox/scripts/preset" child "$1" --hide "$HOME/.local/share/orchestrator" | jq -c .
 }
 
 launch() {
-  local mode="$1" dir="$2" name="$3" id="$4" prompt="${5:-}" settings="${6:-}"
+  local mode="$1" run="$2" id="$3" prompt="${4:-}" settings="${5:-}"
   tmux has-session -t "=$tmux_session" 2>/dev/null || tmux new-session -d -s "$tmux_session" 9>&-
-  tmux new-window -d -t "$tmux_session:" -n "$name" -c "$dir" \
-    -e "CHILD_MODE=$mode" -e "CHILD_NAME=$(title "$name")" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
+  tmux new-window -d -t "$tmux_session:" -n "$name" -c "$run" \
+    -e "CHILD_MODE=$mode" -e "CHILD_NAME=$label" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
     -e "CHILD_SETTINGS=$settings" \
     zsh -ic "$run_claude" 9>&-
   link "$name"
 }
 
 start() {
-  local id dir="$1" settings
-  check "$1" "$2"
-  [ -r "$3" ] || { echo "no prompt file $3" >&2; exit 1; }
-  admit "$2"
-  settings=$(sandbox_settings "$2" "$1")
-  if [ "$2" != "$orchestrator" ]; then
-    dir=$(worktree "$1" "$2")
-    [ ! -e "$dir" ] || { echo "worktree $dir already exists: resume it, or pick another name" >&2; exit 1; }
-    git -C "$1" -c core.hooksPath=/dev/null fetch -q origin main
-    git -C "$1" -c core.hooksPath=/dev/null worktree add -q --no-track "$dir" -b "$2" origin/main
+  local id run="$dir" branch="$1" prompt="$2" settings
+  [ -r "$prompt" ] || { echo "no prompt file $prompt" >&2; exit 1; }
+  admit
+  absent
+  settings=$(sandbox_settings "$dir")
+  if [ "$name" != "$orchestrator" ]; then
+    [[ "$branch" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad task id: $branch" >&2; exit 1; }
+    run=$(worktree)
+    git -C "$dir" -c core.hooksPath=/dev/null fetch -q origin main
+    if [ ! -e "$run" ] && has_branch "$branch"; then
+      git -C "$dir" -c core.hooksPath=/dev/null worktree add -q "$run" "$branch"
+    elif [ ! -e "$run" ]; then
+      git -C "$dir" -c core.hooksPath=/dev/null worktree add -q --no-track "$run" -b "$branch" origin/main
+    else
+      of_repo "$run" || { echo "$run is not a worktree of $dir" >&2; exit 1; }
+      [ -z "$(git -C "$run" status --porcelain)" ] \
+        || { echo "worktree $run has uncommitted changes: commit or drop them first" >&2; exit 1; }
+      if has_branch "$branch"; then
+        git -C "$run" -c core.hooksPath=/dev/null switch -q "$branch"
+      else
+        git -C "$run" -c core.hooksPath=/dev/null switch -q --no-track -c "$branch" origin/main
+      fi
+    fi
   fi
   id=$(cat /proc/sys/kernel/random/uuid)
   echo "id: $id"
-  launch start "$dir" "$2" "$id" "$(realpath "$3")" "$settings"
+  record "$id"
+  launch start "$run" "$id" "$(realpath "$prompt")" "$settings"
+}
+
+handoff() {
+  local file id buffer="child-handoff-$$"
+  [ "$name" != "$orchestrator" ] || usage
+  [ -r "$1" ] || { echo "no prompt file $1" >&2; exit 1; }
+  exists "$name" || { echo "no window $name: start the child instead" >&2; exit 1; }
+  ! exited "$name" || { echo "claude exited in window $name: stop it, then resume it" >&2; exit 1; }
+  [ -z "$(dialog "$name")" ] \
+    || { echo "a prompt waits in window $name: the user can answer it with tmux attach -t =$tmux_session:=$name" >&2; exit 1; }
+  [ "$(tmux display-message -p -t "$(target "$name")" '#{bracket_paste_flag}')" = 1 ] \
+    || { echo "window $name does not take a pasted prompt yet: try again later" >&2; exit 1; }
+  file=$(session_file "$name")
+  [ -n "$file" ] && id=$(jq -r '.sessionId // empty' "$file") && [[ "$id" =~ ^[0-9a-f-]+$ ]] \
+    || { echo "no session id for window $name" >&2; exit 1; }
+  printf '%s' "$(<"$1")" | tmux load-buffer -b "$buffer" -
+  tmux paste-buffer -d -p -b "$buffer" -t "$(target "$name")"
+  sleep 1
+  tmux send-keys -t "$(target "$name")" Enter
+  echo "id: $id"
+  record "$id"
+  link "$name"
 }
 
 resume() {
-  local dir="$1" settings
-  check "$1" "$2"
-  admit "$2"
-  [[ "$3" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $3" >&2; exit 1; }
-  if [ "$2" != "$orchestrator" ]; then
-    dir=$(worktree "$1" "$2")
-    [ -d "$dir" ] || { echo "no worktree $dir" >&2; exit 1; }
+  local run="$dir" id="${1:-}" from settings
+  if [ -z "$id" ]; then
+    id=$("$here/tasks" "$scope" kv get "$key" 2>/dev/null) || id=""
+    [ -n "$id" ] || { echo "no session recorded for $who: pass its id" >&2; exit 1; }
   fi
-  settings=$(sandbox_settings "$2" "$dir")
-  launch resume "$dir" "$2" "$3" "" "$settings"
+  [[ "$id" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $id" >&2; exit 1; }
+  admit
+  absent
+  ! live "$id" || { echo "session $id is still running in another window: stop that window first" >&2; exit 1; }
+  if [ "$name" != "$orchestrator" ]; then
+    from=$(session_dir "$id")
+    if [ -n "$from" ] && of_repo "$from"; then run=$from; else run=$(worktree); fi
+    [ -d "$run" ] || { echo "no worktree $run" >&2; exit 1; }
+  fi
+  settings=$(sandbox_settings "$run")
+  record "$id"
+  launch resume "$run" "$id" "" "$settings"
 }
 
 trust() {
@@ -246,11 +339,24 @@ stop() {
   exit 1
 }
 
-case "${1:-}" in
-  start) [ $# -eq 4 ] || usage; start "$2" "$3" "$4" ;;
-  resume) [ $# -eq 4 ] || usage; resume "$2" "$3" "$4" ;;
-  link) [ $# -eq 2 ] || usage; exists "$2" || { echo "no window $2" >&2; exit 1; }; link "$2" ;;
-  trust) [ $# -eq 2 ] || usage; trust "$2" ;;
-  stop) [ $# -eq 2 ] || usage; stop "$2" ;;
+command="${1:-}"
+[ $# -ge 2 ] || usage
+resolve "$2"
+shift 2
+case "$command" in
+  start)
+    if [ "$name" = "$orchestrator" ]; then
+      [ $# -eq 1 ] || usage
+      start "" "$1"
+    else
+      [ $# -eq 2 ] || usage
+      start "$1" "$2"
+    fi
+    ;;
+  handoff) [ $# -eq 1 ] || usage; handoff "$1" ;;
+  resume) [ $# -le 1 ] || usage; resume "$@" ;;
+  link) [ $# -eq 0 ] || usage; exists "$name" || { echo "no window $name" >&2; exit 1; }; link "$name" ;;
+  trust) [ $# -eq 0 ] || usage; trust "$name" ;;
+  stop) [ $# -eq 0 ] || usage; stop "$name" ;;
   *) usage ;;
 esac
