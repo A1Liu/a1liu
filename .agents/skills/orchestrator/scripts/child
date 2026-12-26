@@ -182,20 +182,22 @@ setting() {
 
 cap() {
   local value
-  value=$(setting "$1")
+  value=$(setting "$1") || exit 1
   [ -n "$value" ] || { echo "$2"; return; }
   [[ "$value" =~ ^[1-9][0-9]*$ ]] || { echo "$1 is $value: set it to a whole number, or clear it" >&2; exit 1; }
   echo "$value"
 }
 
 allowed_hosts() {
-  local value entry
-  value=$(setting child-hosts)
-  for entry in $value; do
-    [[ "$entry" =~ ^(\*|[A-Za-z0-9.-]+(:[0-9]+)?)$ ]] \
-      || { echo "child-hosts has $entry: list host names, host:port or *, split by spaces" >&2; exit 1; }
+  local value entry entries
+  value=$(setting child-hosts) || exit 1
+  [ "$value" != "*" ] || { echo "*"; return; }
+  read -ra entries <<<"$value"
+  for entry in "${entries[@]}"; do
+    [[ "$entry" =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]] \
+      || { echo "child-hosts has $entry: list host names or host:port split by spaces, or set it to * alone" >&2; exit 1; }
   done
-  echo "$value"
+  echo "${entries[*]}"
 }
 
 admit() {
@@ -277,7 +279,7 @@ has_transcript() {
 sandbox() {
   local value
   [ "$name" != "$orchestrator" ] || return 0
-  value=$(setting sandbox)
+  value=$(setting sandbox) || exit 1
   [ -n "$value" ] || return 0
   [ "$value" = on ] || { echo "the sandbox setting is $value: set it to on, or clear it" >&2; exit 1; }
   jail_dir

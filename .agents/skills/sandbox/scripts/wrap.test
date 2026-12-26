@@ -114,14 +114,20 @@ echo "allowed=\$($(tunnel "http://127.0.0.1:$port/page"))"
 echo "other_port=\$($(tunnel "http://127.0.0.1:1/"))"
 echo "other_host=\$(curl -s -m 5 -o /dev/null -w '%{http_connect}' https://example.com/)"
 echo "plain=\$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://example.com/)"
+echo "smuggled=\$(python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect("/tmp/.proxy.socket")
+s.sendall(b"CONNECT 127.0.0.1\\x00%.example.org:" + sys.argv[1].encode() + b" HTTP/1.1\\r\\n\\r\\n")
+print(s.recv(64).split(b"\\r\\n")[0].decode())' $port)"
 echo "direct=\$(curl -s -m 5 --noproxy '*' http://127.0.0.1:$port/page || echo none)"
 EOF
 )
-out=$(SANDBOX_HOSTS="example.org 127.0.0.1:$port" jail /bin/sh -c "$net")
-for want in "allowed=200 200" "other_port=403 000" "other_host=403" "plain=405" "direct=none"; do
+out=$(SANDBOX_HOSTS="example.org:$port 127.0.0.1:$port" jail /bin/sh -c "$net")
+for want in "allowed=200 200" "other_port=403 000" "other_host=403" "plain=405" "smuggled=HTTP/1.1 403 Forbidden" "direct=none"; do
   check "network: ${want%%=*}" "$(grep -x "${want%%=*}=.*" <<<"$out" || true)" "$want"
 done
 check "* shares the host network" "$(SANDBOX_HOSTS='*' jail curl -s -m 5 "http://127.0.0.1:$port/page")" served
+check "* among hosts refuses to start" "$(SANDBOX_HOSTS='github.com *' jail /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused
 check "a bad host refuses to start" "$(SANDBOX_HOSTS='a:b' jail /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused
 check "the proxy leaves nothing behind" "$(find "${XDG_RUNTIME_DIR:-/tmp}" -maxdepth 1 -name 'sandbox-proxy.*' 2>/dev/null | wc -l)" 0
 

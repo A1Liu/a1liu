@@ -54,8 +54,10 @@ usage. Inside:
   its subdomains, on port 443 unless written `<host>:<port>`. It refuses
   other hosts, other ports and plain HTTP. The default covers Claude's API,
   login and Remote Control (`anthropic.com`, `claude.ai`, `claude.com`),
-  Sentry, GitHub and the npm registry, which bun uses too. `SANDBOX_HOSTS='*'`
-  shares the host network instead.
+  GitHub and the npm registry, which bun uses too, and leaves out telemetry
+  hosts. `SANDBOX_HOSTS='*'` shares the host network instead. The list limits
+  where data can go, not what: with `PERSONAL_ACCESS_TOKEN`, a child can
+  still push to or create anything that token allows on GitHub.
 
 ## Not here yet
 

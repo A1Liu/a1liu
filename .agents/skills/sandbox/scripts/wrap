@@ -7,7 +7,7 @@ usage() {
 }
 
 here=$(cd "$(dirname "$0")" && pwd)
-hosts=${SANDBOX_HOSTS:-anthropic.com claude.ai claude.com sentry.io github.com githubusercontent.com registry.npmjs.org}
+hosts=${SANDBOX_HOSTS:-anthropic.com claude.ai claude.com github.com githubusercontent.com registry.npmjs.org}
 bwrap=$(command -v bwrap || echo "$HOME/.nix-profile/bin/bwrap")
 [ -x "$bwrap" ] || { echo "no bwrap: install bubblewrap" >&2; exit 1; }
 [ "$(cat /proc/sys/dev/tty/legacy_tiocsti 2>/dev/null)" = 0 ] \
@@ -75,7 +75,7 @@ onboard() {
 
 cleanup() {
   kill ${refresher:+"$refresher"} ${proxy:+"$proxy"} 2>/dev/null || true
-  [ -z "${proxy_dir:-}" ] || { rm -f "$proxy_dir/socket"; rmdir "$proxy_dir"; }
+  [ -z "${proxy_dir:-}" ] || { rm -f "$proxy_dir/socket" "$proxy_dir/log"; rmdir "$proxy_dir"; }
 }
 
 child() {
@@ -154,14 +154,14 @@ child() {
     trap cleanup EXIT
     proxy_dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/sandbox-proxy.XXXXXX")
     read -ra allowed <<<"$hosts"
-    "$here/proxy" serve "$proxy_dir/socket" "${allowed[@]}" </dev/null >/dev/null 2>"$cache/proxy.log" &
+    "$here/proxy" serve "$proxy_dir/socket" "${allowed[@]}" </dev/null >/dev/null 2>"$proxy_dir/log" &
     proxy=$!
     for _ in $(seq 50); do
       [ ! -S "$proxy_dir/socket" ] || break
       kill -0 "$proxy" 2>/dev/null || break
       sleep 0.1
     done
-    [ -S "$proxy_dir/socket" ] || { echo "the network proxy did not start: $(cat "$cache/proxy.log")" >&2; exit 1; }
+    [ -S "$proxy_dir/socket" ] || { echo "the network proxy did not start: $(cat "$proxy_dir/log")" >&2; exit 1; }
     args+=(--ro-bind "$here/proxy" /tmp/.proxy --bind "$proxy_dir/socket" /tmp/.proxy.socket)
     for var in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy; do
       args+=(--setenv "$var" http://127.0.0.1:3128)

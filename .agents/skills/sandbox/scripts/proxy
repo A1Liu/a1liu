@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 import asyncio
 import ctypes
+import ipaddress
 import os
+import re
 import signal
 import socket
 import sys
@@ -15,49 +17,74 @@ def usage():
     sys.exit(2)
 
 
+NAME = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*")
+LITERAL = re.compile(r"[0-9a-f:.]+")
+PORT = re.compile(r"[0-9]{1,5}")
+
+
 async def pipe(reader, writer):
-    try:
-        while True:
-            data = await reader.read(65536)
-            if not data:
-                break
-            writer.write(data)
-            await writer.drain()
-        if writer.can_write_eof():
-            writer.write_eof()
-    except OSError:
-        pass
+    while True:
+        data = await reader.read(65536)
+        if not data:
+            break
+        writer.write(data)
+        await writer.drain()
+    if writer.can_write_eof():
+        writer.write_eof()
 
 
 async def splice(a, b):
+    tasks = [asyncio.ensure_future(pipe(a[0], b[1])), asyncio.ensure_future(pipe(b[0], a[1]))]
     try:
-        await asyncio.gather(pipe(a[0], b[1]), pipe(b[0], a[1]))
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
     finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         for writer in (a[1], b[1]):
             writer.close()
 
 
-def rule(entry):
-    name, colon, port = entry.rpartition(":")
-    if not colon:
-        name, port = entry, "443"
-    if not name or not port.isdigit() or not 0 < int(port) < 65536:
-        sys.exit(f"bad host {entry!r}: use <host> or <host>:<port>")
-    return name.lower().rstrip("."), int(port)
-
-
-def target(authority):
-    if authority.startswith("["):
-        host, _, port = authority[1:].partition("]:")
-    else:
-        host, _, port = authority.rpartition(":")
-    if not host or not port.isdigit() or not 0 < int(port) < 65536:
+def address(host, port):
+    if port is None or not PORT.fullmatch(port) or not 0 < int(port) < 65536:
         return None
-    return host.lower().rstrip("."), int(port)
+    host = host.lower()
+    if host.endswith("."):
+        host = host[:-1]
+    if LITERAL.fullmatch(host):
+        try:
+            return str(ipaddress.ip_address(host)), int(port), True
+        except ValueError:
+            pass
+    return (host, int(port), False) if NAME.fullmatch(host) else None
+
+
+def split(authority, default=None):
+    if authority.startswith("["):
+        host, close, port = authority[1:].partition("]")
+        if not close or (port and not port.startswith(":")):
+            return None
+        port = port[1:] if port else default
+    elif authority.count(":") == 1:
+        host, _, port = authority.partition(":")
+    elif ":" not in authority:
+        host, port = authority, default
+    else:
+        return None
+    return address(host, port)
+
+
+def rule(entry):
+    found = split(entry, "443")
+    if not found:
+        sys.exit(f"bad host {entry!r}: use <host> or <host>:<port>")
+    return found
 
 
 def allowed(rules, host, port):
-    return any(port == p and (host == name or host.endswith("." + name)) for name, p in rules)
+    return any(
+        port == p and (host == name or (not literal and host.endswith("." + name))) for name, p, literal in rules
+    )
 
 
 async def refuse(writer, status, reason):
@@ -70,6 +97,13 @@ async def refuse(writer, status, reason):
 
 async def handle(rules, reader, writer):
     try:
+        await tunnel(rules, reader, writer)
+    except Exception:
+        writer.close()
+
+
+async def tunnel(rules, reader, writer):
+    try:
         head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 30)
     except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, OSError):
         writer.close()
@@ -78,12 +112,12 @@ async def handle(rules, reader, writer):
     if method != "CONNECT":
         await refuse(writer, "405 Method Not Allowed", "the sandbox proxy only tunnels HTTPS with CONNECT")
         return
-    found = target(rest.partition(" ")[0])
-    if not found or not allowed(rules, *found):
+    found = split(rest.partition(" ")[0])
+    if not found or not allowed(rules, found[0], found[1]):
         await refuse(writer, "403 Forbidden", f"not on the sandbox allow-list: {rest.partition(' ')[0]}")
         return
     try:
-        upstream = await asyncio.wait_for(asyncio.open_connection(*found), 15)
+        upstream = await asyncio.wait_for(asyncio.open_connection(found[0], found[1]), 15)
     except (asyncio.TimeoutError, OSError) as error:
         await refuse(writer, "502 Bad Gateway", f"cannot reach {found[0]}:{found[1]}: {error}")
         return
@@ -148,7 +182,7 @@ def main(argv):
             asyncio.run(serve(argv[1], rules))
         except KeyboardInterrupt:
             pass
-    elif len(argv) >= 4 and argv[0] == "run" and argv[1].isdigit():
+    elif len(argv) >= 4 and argv[0] == "run" and PORT.fullmatch(argv[1]):
         command = argv[3:]
         if command[0] == "--":
             command = command[1:]
