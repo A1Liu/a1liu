@@ -2,8 +2,8 @@ def has_label($l): (.labels // []) | index($l) != null;
 def repo: [(.labels // [])[] | select(startswith("repo:")) | ltrimstr("repo:")] | first;
 def active: .status == "in_progress" or .status == "hooked" or .status == "blocked";
 
-def blockers: $blocked | map({ key: .id, value: (.blocked_by // []) }) | from_entries;
-def tasks: [$all[] | select(.status != "pinned")];
+def blockers: $blocked[0] | map({ key: .id, value: (.blocked_by // []) }) | from_entries;
+def tasks: [$all[0][] | select(.status != "pinned")];
 
 def category($blockers):
   if .status == "deferred" then "backlog"
@@ -40,7 +40,7 @@ def row: "- `\(.id)` \(.title)";
 def list:
   blockers as $blockers
   | tasks as $tasks
-  | ($all | map({ key: .id, value: . }) | from_entries) as $by_id
+  | ($all[0] | map({ key: .id, value: . }) | from_entries) as $by_id
   | def line:
       . as $t
       | ([row]
