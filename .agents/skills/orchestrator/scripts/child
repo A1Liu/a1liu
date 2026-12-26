@@ -3,7 +3,8 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-usage: child <scope> <command>, where <child> is orchestrator or a repo's main checkout
+usage: child <scope> <command>, where <child> is orchestrator or a repo's main checkout;
+link, trust and stop also take a window name
   start orchestrator <prompt file>
   start <repo dir> <task id> <prompt file>
                                  start the repo's child on branch <task id>
@@ -25,6 +26,11 @@ shift
 
 resolve() {
   who=$1
+  if [ "$command" = link ] || [ "$command" = trust ] || [ "$command" = stop ] \
+    && [[ "$1" =~ ^[A-Za-z0-9_-]+$ ]] && [ "$1" != "$orchestrator" ]; then
+    name=$1 label=$1
+    return
+  fi
   if [ "$1" = "$orchestrator" ]; then
     name=$orchestrator label="$scope-orchestrator" key=orchestrator-session
     dir=$(dirname "$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)")
@@ -168,7 +174,22 @@ absent() {
 }
 
 worktree() {
-  echo "$dir-worktrees/$(basename "$dir")"
+  echo "$dir-worktrees/$scope"
+}
+
+has_branch() {
+  git -C "$dir" show-ref -q --verify "refs/heads/$1"
+}
+
+live() {
+  local file pid
+  for file in "$HOME"/.claude/sessions/*.json; do
+    [ -f "$file" ] || continue
+    pid=$(basename "$file" .json)
+    [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null \
+      && [ "$(jq -r '.sessionId // empty' "$file" 2>/dev/null)" = "$1" ] && return
+  done
+  return 1
 }
 
 of_repo() {
@@ -205,21 +226,27 @@ launch() {
 
 start() {
   local id run="$dir" branch="$1" prompt="$2" settings
-  absent
   [ -r "$prompt" ] || { echo "no prompt file $prompt" >&2; exit 1; }
   admit
+  absent
   settings=$(sandbox_settings "$dir")
   if [ "$name" != "$orchestrator" ]; then
     [[ "$branch" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad task id: $branch" >&2; exit 1; }
     run=$(worktree)
     git -C "$dir" -c core.hooksPath=/dev/null fetch -q origin main
-    if [ ! -e "$run" ]; then
+    if [ ! -e "$run" ] && has_branch "$branch"; then
+      git -C "$dir" -c core.hooksPath=/dev/null worktree add -q "$run" "$branch"
+    elif [ ! -e "$run" ]; then
       git -C "$dir" -c core.hooksPath=/dev/null worktree add -q --no-track "$run" -b "$branch" origin/main
     else
       of_repo "$run" || { echo "$run is not a worktree of $dir" >&2; exit 1; }
       [ -z "$(git -C "$run" status --porcelain)" ] \
         || { echo "worktree $run has uncommitted changes: commit or drop them first" >&2; exit 1; }
-      git -C "$run" -c core.hooksPath=/dev/null switch -q --no-track -c "$branch" origin/main
+      if has_branch "$branch"; then
+        git -C "$run" -c core.hooksPath=/dev/null switch -q "$branch"
+      else
+        git -C "$run" -c core.hooksPath=/dev/null switch -q --no-track -c "$branch" origin/main
+      fi
     fi
   fi
   id=$(cat /proc/sys/kernel/random/uuid)
@@ -252,13 +279,14 @@ handoff() {
 
 resume() {
   local run="$dir" id="${1:-}" from settings
-  absent
   if [ -z "$id" ]; then
     id=$("$here/tasks" "$scope" kv get "$key" 2>/dev/null) || id=""
     [ -n "$id" ] || { echo "no session recorded for $who: pass its id" >&2; exit 1; }
   fi
   [[ "$id" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $id" >&2; exit 1; }
   admit
+  absent
+  ! live "$id" || { echo "session $id is still running in another window: stop that window first" >&2; exit 1; }
   if [ "$name" != "$orchestrator" ]; then
     from=$(session_dir "$id")
     if [ -n "$from" ] && of_repo "$from"; then run=$from; else run=$(worktree); fi

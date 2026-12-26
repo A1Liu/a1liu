@@ -120,9 +120,9 @@ Give a task to its repo's child:
    waits.
 4. With no child running for the repo,
    `scripts/child <scope> start ~/code/<repo> <task id> <prompt file>`. It
-   makes the worktree `~/code/<repo>-worktrees/<repo name>`, or reuses it if
-   it is clean, on branch `<task id>` off `origin/main`, and starts the child
-   there. When `~/code/<repo>` is a symlink, the worktree goes beside its real
+   makes the worktree `~/code/<repo>-worktrees/<scope>`, or reuses it if it
+   is clean, on branch `<task id>`, and starts the child there. The branch
+   comes off `origin/main` unless it already exists. When `~/code/<repo>` is a symlink, the worktree goes beside its real
    path. It refuses with `wait` when two children already run in any scope,
    or when `scripts/admit` finds too little memory. Then free a slot (below)
    if a running child's repo has no task in progress; otherwise leave the task
@@ -142,6 +142,10 @@ Then:
   Pass a session id from `task session <task id>` to pick another. It
   refuses while the repo's window still exists.
 - Link again: `scripts/child <scope> link ~/code/<repo>`.
+- A window named by task id comes from before children were kept per repo.
+  `link`, `trust` and `stop` take its window name. Stop it once its task
+  waits on review, so the repo can get a child of its own. `resume` refuses
+  a session that still runs in another window.
 - Keep a repo's child when its task goes to review, merges or closes: it
   takes the repo's next task, or the user's rework.
 - Free a slot: when another repo needs a slot, pick a child whose repo has

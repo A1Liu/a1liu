@@ -8,7 +8,8 @@ Task `<task id>`: <title>
 - You work in your own worktree of the repo. Write only inside it. A new
   session starts on branch `<task id>` off `origin/main`.
 - This session may get further tasks for the repo, each in a brief like this
-  one. When this brief comes after another task, first run
+  one. When this brief comes after another task, first switch to branch
+  `<task id>`. If it does not exist yet, run
   `git fetch origin main && git switch --no-track -c <task id> origin/main`.
   When an earlier task comes back for rework, switch to its branch for it.
 - Each change goes on a fresh branch off the latest `origin/main`, as its own
