@@ -145,8 +145,9 @@ Then:
 
 ## Child scope
 
-Children get no enforced policy, so the brief carries the rules. Before you
-spawn, check that the task needs nothing past them:
+Unless the scope runs sandboxed (below), children get no enforced policy, so
+the brief carries the rules. Before you spawn, check that the task needs
+nothing past them:
 
 - Write only inside its own worktree of the target repo.
 - No edits to `~/.claude`, any Claude settings file, or
@@ -154,6 +155,30 @@ spawn, check that the task needs nothing past them:
 - No new sessions. Subagents only.
 - Nothing that changes the machine: no `sudo`, `systemctl`,
   `home-manager switch` or `just switch`. Root steps go to the user.
+
+### Sandbox
+
+A scope runs its children sandboxed only when the user opts in. It is off by
+default.
+
+- On: `scripts/tasks <scope> kv set sandbox on`. Off:
+  `scripts/tasks <scope> kv clear sandbox`.
+- While it is on, `scripts/child` starts and resumes each child with the
+  `child` preset of the sandbox skill (`.agents/skills/sandbox/`). The child
+  writes only its worktree, the repo's git store and caches. It cannot see
+  Claude's own state, tmux, the user's bus or `~/.local/share/orchestrator`,
+  and it reaches only the preset's hosts.
+- A running child keeps the settings it started with. Stop and resume it to
+  change them.
+- If the sandbox setting or the preset fails, `scripts/child` refuses before
+  it makes the worktree. Tell the user, and leave the task queued.
+- If Claude exits at once in a new sandboxed child, its sandbox could not
+  start, and no session was recorded. Tell the user, then
+  `scripts/child <scope> stop <task id>`. Once they fix it, remove the unused
+  worktree and branch with
+  `git -C ~/code/<repo> worktree remove ~/code/<repo>-worktrees/<task id>`
+  and `git -C ~/code/<repo> branch -D <task id>`, then start it again.
+- Your own session is never sandboxed yet.
 
 ## The user's task list
 

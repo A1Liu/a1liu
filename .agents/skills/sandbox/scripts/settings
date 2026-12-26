@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'USAGE'
+usage: settings [<option>]...    print Claude Code --settings JSON for a sandboxed session
+  --write <path>        let commands write <path>, past the working directory
+  --deny-write <path>   keep <path> read-only, even inside a writable path
+  --read <path>         let commands read <path> inside a hidden path
+  --hide <path>         hide <path> from commands and from Claude's file tools
+  --host <domain>       let commands reach <domain>, past the default hosts
+  --env <name>=<value>  set an environment variable in the session
+  --unix-sockets        let commands open any Unix socket
+USAGE
+  exit 2
+}
+
+uid=$(id -u)
+write=() deny_write=() read=() hide=(
+  "$HOME/.local/share/claude"
+  "$HOME/.claude/projects"
+  "$HOME/.claude/sessions"
+  "$HOME/.claude/history.jsonl"
+  "$HOME/.claude/.credentials.json"
+  "/tmp/tmux-$uid"
+  "/run/user/$uid"
+  /run/dbus
+) hosts=(github.com api.github.com '*.githubusercontent.com' registry.npmjs.org cache.nixos.org) env=() sockets=false
+
+path() {
+  [[ "$1" = /* ]] || { echo "not an absolute path: $1" >&2; exit 2; }
+  [[ "$1" != *[[:cntrl:]]* ]] || { echo "bad path: $1" >&2; exit 2; }
+  echo "${1%/}"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --write|--deny-write|--read|--hide|--host|--env) [ $# -ge 2 ] || usage ;;
+  esac
+  case "$1" in
+    --write) write+=("$(path "$2")") ;;
+    --deny-write) deny_write+=("$(path "$2")") ;;
+    --read) read+=("$(path "$2")") ;;
+    --hide) hide+=("$(path "$2")") ;;
+    --host) [[ "$2" =~ ^(\*\.)?[A-Za-z0-9.-]+$ ]] || { echo "bad host: $2" >&2; exit 2; }; hosts+=("$2") ;;
+    --env) [[ "$2" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || { echo "bad env: $2" >&2; exit 2; }; env+=("$2") ;;
+    --unix-sockets) sockets=true; shift; continue ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+
+list() {
+  jq -nc '$ARGS.positional' --args "$@"
+}
+
+jq -n \
+  --argjson write "$(list "${write[@]}")" --argjson deny_write "$(list "${deny_write[@]}")" \
+  --argjson read "$(list "${read[@]}")" --argjson hide "$(list "${hide[@]}")" \
+  --argjson hosts "$(list "${hosts[@]}")" --argjson env "$(list "${env[@]}")" --argjson sockets "$sockets" '{
+  permissions: {
+    blockWritesOutsideWorkingDirectories: true,
+    deny: ([$hide[] | "Read(/\(.)/**)", "Read(/\(.))", "Edit(/\(.)/**)"] + [$deny_write[] | "Edit(/\(.)/**)"])
+  },
+  sandbox: {
+    enabled: true,
+    failIfUnavailable: true,
+    allowUnsandboxedCommands: false,
+    filesystem: {
+      allowWrite: [$write[] | "/\(.)"],
+      denyWrite: [$deny_write[] | "/\(.)"],
+      allowRead: [$read[] | "/\(.)"],
+      denyRead: [$hide[] | "/\(.)"]
+    },
+    network: ({allowedDomains: $hosts} + if $sockets then {allowAllUnixSockets: true} else {} end)
+  }
+} + if ($env | length) > 0 then {env: ($env | map(index("=") as $i | {key: .[:$i], value: .[$i + 1:]}) | from_entries)} else {} end'
