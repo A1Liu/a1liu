@@ -126,17 +126,16 @@ Give a task to its repo's child:
    a symlink, the worktree goes beside its real path. When it says `wait`,
    free a slot (below) if a running child's repo has no task in progress;
    otherwise leave the task queued and try later.
-5. Run `task start <task id> <session id> <link>` with what `handoff` or
-   `start` prints. With no link yet, pass `none`,
-   then run `task start` again once `scripts/child <scope> link ~/code/<repo>`
-   prints one.
+5. Run `task start <task id> <session id> <link>` with the id and link that
+   `handoff` or `start` prints. With no link yet, pass `none`, then run
+   `task start` again once `scripts/child <scope> link ~/code/<repo>` prints
+   one.
 
 Then:
 
 - Resume: `scripts/child <scope> resume ~/code/<repo>` runs in the worktree
-  its session ran in. Pass a session id from `task session <task id>` to pick
-  another.
-- Link again: `scripts/child <scope> link ~/code/<repo>`.
+  its session ran in. `task session <task id>` gives a session id to pass
+  instead.
 - A window named by task id comes from before children were kept per repo.
   Stop it once its task waits on review, so the repo can get a child of its
   own.
