@@ -63,8 +63,8 @@ the task with that real path, so one repo has one label.
 | The user takes the go back | `hold <task>` |
 | The user must act or decide | `user "<title>" [<task it unblocks>]`, one task per action |
 | One task must wait for another | `after <task> <blocker>` |
-| The user puts a task off | `backlog <task> ["<until>"]`. Stop its child first. An until such as `+2w`, `next monday` or `2027-01-15` brings it back then |
-| The user brings a task back | `unbacklog <task>` |
+| The user puts a task off | `backlog <task> ["<until>"]`. Stop its child first. An until such as `+2w`, `next monday` or `2027-01-15` brings it back then. `sync` skips backlog tasks |
+| The user brings a task back | `unbacklog <task>`. If it has a session, resume its child, as `task session` shows |
 | A child starts or resumes | `start <task> <session id> <link>` |
 | A child cannot go on | `stuck <task> "<reason>"` |
 | A child opens or updates its PR | `review <task> <PR URL>` |
