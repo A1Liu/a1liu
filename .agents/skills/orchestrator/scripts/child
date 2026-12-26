@@ -22,6 +22,7 @@ scope="$1"
 tmux_session="orch-$scope"
 orchestrator=orchestrator
 here=$(cd "$(dirname "$0")" && pwd)
+jails="$HOME/.local/share/claude-children/$scope"
 shift
 
 resolve() {
@@ -83,8 +84,19 @@ exited() {
   [ "$(ps -o args= -p "$(tmux display-message -p -t "$(target "$1")" '#{pane_pid}')")" = zsh ]
 }
 
+claude_home() {
+  local home
+  home=$(tmux show-options -wqv -t "$(target "$1")" @claude_home 2>/dev/null) || home=""
+  echo "${home:-$HOME/.claude}"
+}
+
 session_file() {
-  local child
+  local child home
+  home=$(claude_home "$1")
+  if [ "$home" != "$HOME/.claude" ]; then
+    find "$home/sessions" -maxdepth 1 -name '*.json' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-
+    return
+  fi
   for child in $(ps -o pid= --ppid "$(tmux display-message -p -t "$(target "$1")" '#{pane_pid}')"); do
     [ -f "$HOME/.claude/sessions/$child.json" ] && echo "$HOME/.claude/sessions/$child.json" && return
   done
@@ -103,7 +115,7 @@ session_url() {
     return
   fi
   [[ "$id" =~ ^[0-9a-f-]+$ ]] || return 0
-  transcript=$(find "$HOME/.claude/projects" -maxdepth 2 -name "$id.jsonl" -print -quit)
+  transcript=$(find "$(claude_home "$1")/projects" -maxdepth 2 -name "$id.jsonl" -print -quit)
   [ -z "$transcript" ] || jq -r --argjson started "$started" '
       select(.subtype == "bridge_status" and ((.timestamp // "") | sub("\\.[0-9]+Z$"; "Z") | try (fromdate * 1000) catch 0) >= $started)
       | .url // empty' "$transcript" \
@@ -144,8 +156,9 @@ if [ "$CHILD_MODE" = resume ]; then
 else
   set -- --session-id "$CHILD_ID" "$(cat "$CHILD_PROMPT")"
 fi
-[ -z "$CHILD_SETTINGS" ] || set -- --settings "$CHILD_SETTINGS" "$@"
-"$HOME/.local/bin/claude" --remote-control "$CHILD_NAME" --permission-mode auto "$@"
+claude=("$HOME/.local/bin/claude")
+[ -z "$CHILD_JAIL" ] || claude=("$CHILD_WRAP" child "$PWD" "$CHILD_JAIL" -- "${claude[@]}")
+"${claude[@]}" --remote-control "$CHILD_NAME" --permission-mode auto "$@"
 exec zsh
 EOS
 )
@@ -183,6 +196,10 @@ has_branch() {
 
 live() {
   local file pid
+  if [ -n "$2" ]; then
+    pgrep -u "$(id -u)" -f -- "--setenv CLAUDE_CONFIG_DIR $2( |\$)" >/dev/null
+    return
+  fi
   for file in "$HOME"/.claude/sessions/*.json; do
     [ -f "$file" ] || continue
     pid=$(basename "$file" .json)
@@ -198,11 +215,15 @@ of_repo() {
 
 session_dir() {
   local transcript
-  transcript=$(find "$HOME/.claude/projects" -maxdepth 2 -name "$1.jsonl" -print -quit 2>/dev/null)
+  transcript=$(find "$HOME/.claude/projects" "$jails/$name/projects" -maxdepth 2 -name "$1.jsonl" -print -quit 2>/dev/null)
   [ -z "$transcript" ] || jq -Rrn 'first(inputs | fromjson? | .cwd // empty)' "$transcript" 2>/dev/null || true
 }
 
-sandbox_settings() {
+has_transcript() {
+  [ -n "$(find "$1" -maxdepth 2 -name "$2.jsonl" -print -quit 2>/dev/null)" ]
+}
+
+sandbox() {
   local value
   [ "$name" != "$orchestrator" ] || return 0
   if ! value=$("$here/tasks" "$scope" kv get sandbox 2>&1); then
@@ -211,25 +232,27 @@ sandbox_settings() {
     exit 1
   fi
   [ "$value" = on ] || { echo "the sandbox setting is $value: set it to on, or clear it" >&2; exit 1; }
-  "$here/../../sandbox/scripts/preset" child "$1" --hide "$HOME/.local/share/orchestrator" | jq -c .
+  echo "$jails/$name"
 }
 
 launch() {
-  local mode="$1" run="$2" id="$3" prompt="${4:-}" settings="${5:-}"
+  local mode="$1" run="$2" id="$3" prompt="${4:-}" jail="${5:-}"
+  [ -z "$jail" ] || rm -rf "$jail/sessions"
   tmux has-session -t "=$tmux_session" 2>/dev/null || tmux new-session -d -s "$tmux_session" 9>&-
   tmux new-window -d -t "$tmux_session:" -n "$name" -c "$run" \
     -e "CHILD_MODE=$mode" -e "CHILD_NAME=$label" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
-    -e "CHILD_SETTINGS=$settings" \
+    -e "CHILD_JAIL=$jail" -e "CHILD_WRAP=$here/../../sandbox/scripts/wrap" \
     zsh -ic "$run_claude" 9>&-
+  [ -z "$jail" ] || tmux set-option -w -t "$(target "$name")" @claude_home "$jail"
   link "$name"
 }
 
 start() {
-  local id run="$dir" branch="$1" prompt="$2" settings
+  local id run="$dir" branch="$1" prompt="$2" jail
   [ -r "$prompt" ] || { echo "no prompt file $prompt" >&2; exit 1; }
   admit
   absent
-  settings=$(sandbox_settings "$dir")
+  jail=$(sandbox)
   if [ "$name" != "$orchestrator" ]; then
     [[ "$branch" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad task id: $branch" >&2; exit 1; }
     run=$(worktree)
@@ -252,7 +275,7 @@ start() {
   id=$(cat /proc/sys/kernel/random/uuid)
   echo "id: $id"
   record "$id"
-  launch start "$run" "$id" "$(realpath "$prompt")" "$settings"
+  launch start "$run" "$id" "$(realpath "$prompt")" "$jail"
 }
 
 handoff() {
@@ -278,7 +301,7 @@ handoff() {
 }
 
 resume() {
-  local run="$dir" id="${1:-}" from settings
+  local run="$dir" id="${1:-}" from jail
   if [ -z "$id" ]; then
     id=$("$here/tasks" "$scope" kv get "$key" 2>/dev/null) || id=""
     [ -n "$id" ] || { echo "no session recorded for $who: pass its id" >&2; exit 1; }
@@ -286,15 +309,24 @@ resume() {
   [[ "$id" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $id" >&2; exit 1; }
   admit
   absent
-  ! live "$id" || { echo "session $id is still running in another window: stop that window first" >&2; exit 1; }
-  if [ "$name" != "$orchestrator" ]; then
+  jail=$(sandbox)
+  ! live "$id" "$jail" || { echo "session $id is still running in another window: stop that window first" >&2; exit 1; }
+  if [ -n "$jail" ]; then
+    run=$(worktree)
+  elif [ "$name" != "$orchestrator" ]; then
     from=$(session_dir "$id")
     if [ -n "$from" ] && of_repo "$from"; then run=$from; else run=$(worktree); fi
-    [ -d "$run" ] || { echo "no worktree $run" >&2; exit 1; }
   fi
-  settings=$(sandbox_settings "$run")
+  [ -d "$run" ] || { echo "no worktree $run" >&2; exit 1; }
+  if [ -n "$jail" ] && has_transcript "$HOME/.claude/projects" "$id"; then
+    echo "session $id ran outside the sandbox: clear the sandbox setting to resume it" >&2
+    exit 1
+  elif [ -z "$jail" ] && has_transcript "$jails/$name/projects" "$id"; then
+    echo "session $id ran in the sandbox: set the sandbox setting to on to resume it" >&2
+    exit 1
+  fi
   record "$id"
-  launch resume "$run" "$id" "" "$settings"
+  launch resume "$run" "$id" "" "$jail"
 }
 
 trust() {
