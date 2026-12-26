@@ -111,7 +111,8 @@ Give a task to its repo's child:
    It never lists a backlog task.
 2. Write the brief with `scripts/brief <scope> <task id> "<your ListAgents
    name>"`, with what done looks like, links and constraints on stdin. Pass
-   the prompt file it prints to step 3 or 4.
+   the prompt file it prints to step 3 or 4. A rule every child's brief needs
+   goes in kv key `brief-extra:<name>`.
 3. `scripts/child <scope> handoff ~/code/<repo> <prompt file>`. It pastes the
    brief into the running child's session, and the brief has the child switch
    to branch `<task id>` off `origin/main`. It needs no free slot.
