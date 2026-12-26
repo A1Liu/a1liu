@@ -31,7 +31,9 @@ Each child runs in its own systemd scope in `claude.slice`, capped at kv
 `child-tasks` tasks (default 512). Past the cap, the kernel kills one process in
 the child, usually the largest, and the rest go on.
 `scripts/child` starts a child only with its whole cap free, so a cap above
-what the machine can spare keeps that scope's children waiting.
+what the machine can spare keeps that scope's children waiting. A sandboxed
+child reaches only the hosts in kv `child-hosts`, or the sandbox skill's
+default when unset: add a repo's own services there.
 
 ## Rules
 

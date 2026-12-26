@@ -3,7 +3,7 @@ set -euo pipefail
 
 wrap=${WRAP:-$(cd "$(dirname "$0")" && pwd)/wrap}
 root=$(mktemp -d "${WRAP_TEST_DIR:-$(cd "$(dirname "$0")" && pwd)}/.wrap-test.XXXXXX")
-trap 'chmod -R u+w "$root"; rm -rf -- "$root"' EXIT
+trap '[ -z "${server:-}" ] || kill "$server"; chmod -R u+w "$root"; rm -rf -- "$root"' EXIT
 failures=0
 
 check() {
@@ -95,6 +95,35 @@ echo "$saved" >"$commondir"
 check "starts once restored" "$(refused)" started
 check "refuses the wrong repo" \
   "$(cd "$worktree" && "$wrap" child "$HOME/code/o" . "$config" -- /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused
+
+mkdir "$root/www"
+echo served >"$root/www/page"
+python3 -c 'import functools, http.server, sys
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+print(server.server_port, flush=True)
+server.serve_forever()' "$root/www" >"$root/port" 2>/dev/null &
+server=$!
+for _ in $(seq 50); do [ ! -s "$root/port" ] || break; sleep 0.1; done
+port=$(cat "$root/port")
+tunnel() {
+  echo "curl -s -m 5 -o /dev/null -w '%{http_connect} %{http_code}' --proxytunnel -x \"\$HTTPS_PROXY\" --noproxy '' $1"
+}
+net=$(cat <<EOF
+echo "allowed=\$($(tunnel "http://127.0.0.1:$port/page"))"
+echo "other_port=\$($(tunnel "http://127.0.0.1:1/"))"
+echo "other_host=\$(curl -s -m 5 -o /dev/null -w '%{http_connect}' https://example.com/)"
+echo "plain=\$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://example.com/)"
+echo "direct=\$(curl -s -m 5 --noproxy '*' http://127.0.0.1:$port/page || echo none)"
+EOF
+)
+out=$(SANDBOX_HOSTS="example.org 127.0.0.1:$port" jail /bin/sh -c "$net")
+for want in "allowed=200 200" "other_port=403 000" "other_host=403" "plain=405" "direct=none"; do
+  check "network: ${want%%=*}" "$(grep -x "${want%%=*}=.*" <<<"$out" || true)" "$want"
+done
+check "* shares the host network" "$(SANDBOX_HOSTS='*' jail curl -s -m 5 "http://127.0.0.1:$port/page")" served
+check "a bad host refuses to start" "$(SANDBOX_HOSTS='a:b' jail /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused
+check "the proxy leaves nothing behind" "$(find "${XDG_RUNTIME_DIR:-/tmp}" -maxdepth 1 -name 'sandbox-proxy.*' 2>/dev/null | wc -l)" 0
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"
