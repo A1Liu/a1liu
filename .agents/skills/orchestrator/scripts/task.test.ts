@@ -438,28 +438,46 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
     expect(cli("park", id).code).toBe(0);
   }, 60_000);
 
-  test("sync tries every task, then fails without a token", () => {
-    const ids = ["One", "Two"].map((title) =>
-      cli("todo", "foo", title).out.trim()
-    );
-    for (const [i, id] of ids.entries()) {
-      cli("review", id, `https://github.com/o/foo/pull/${i + 1}`);
-    }
+  const sync = (env: Record<string, string>) => {
     const p = Bun.spawnSync({
       cmd: [join(import.meta.dir, "task"), "t", "sync"],
-      env: { ...process.env, HOME: home, PERSONAL_ACCESS_TOKEN: "" },
+      env: { ...process.env, HOME: home, ...env },
       stdout: "pipe",
       stderr: "pipe",
     });
-    expect(p.exitCode).toBe(1);
-    const err = p.stderr.toString();
-    for (const [i, id] of ids.entries()) {
-      expect(err).toContain(
-        `${id}: cannot read https://github.com/o/foo/pull/${
-          i + 1
-        }: PERSONAL_ACCESS_TOKEN is empty, or zsh -ic could not read it\n`
-      );
-    }
+    return { code: p.exitCode, err: p.stderr.toString() };
+  };
+
+  test("sync fails at once without the personal token", () => {
+    expect(sync({ PERSONAL_ACCESS_TOKEN: "" })).toEqual({
+      code: 1,
+      err: "PERSONAL_ACCESS_TOKEN is empty, or zsh -ic could not read it\n",
+    });
+  }, 60_000);
+
+  test("sync reports every PR it cannot read, then fails", () => {
+    const pr = (n: number) => `https://github.com/nycdsa/foo/pull/${n}`;
+    const one = cli("todo", "foo", "One").out.trim();
+    const two = cli("todo", "foo", "Two").out.trim();
+    cli("review", one, pr(1));
+    cli("review", one, pr(2));
+    cli("review", two, pr(3));
+    const { code, err } = sync({
+      PERSONAL_ACCESS_TOKEN: "unused",
+      NYCDSA_ACCESS_TOKEN: "",
+    });
+    const why = "NYCDSA_ACCESS_TOKEN is empty, or zsh -ic could not read it";
+    expect(code).toBe(1);
+    const lines = err.split("\n").filter((l) => l.startsWith("t-"));
+    expect(lines.sort()).toEqual(
+      [
+        `${one}: cannot read ${pr(1)}: ${why}`,
+        `${one}: cannot read ${pr(2)}: ${why}`,
+        `${two}: cannot read ${pr(3)}: ${why}`,
+      ].sort()
+    );
+    cli("done", one);
+    cli("done", two);
   }, 60_000);
 
   test("next skips a repo whose path is not a directory", () => {
