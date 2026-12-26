@@ -14,4 +14,4 @@ shift 2
 [ "${1:-}" != -- ] || shift
 [ $# -ge 1 ] || usage
 exec systemd-run --user --scope --quiet --collect --slice=claude.slice \
-  -p "MemoryMax=${memory}M" -p "MemorySwapMax=$((memory / 2))M" -p "TasksMax=$tasks" -- "$@"
+  -p "MemoryMax=${memory}M" -p "MemorySwapMax=$((memory / 2))M" -p "TasksMax=$tasks" -p OOMPolicy=continue -- "$@"

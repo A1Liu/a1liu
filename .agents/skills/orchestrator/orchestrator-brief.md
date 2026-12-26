@@ -12,8 +12,8 @@ Run every command from `<checkout>`. `scripts/` below is
 
 ## Scope
 
-Pass `<scope>` as the first argument to every script except `admit` and
-`scope`:
+Pass `<scope>` as the first argument to every script except `admit`,
+`capped` and `scope`:
 
 | What | Where |
 | --- | --- |
@@ -28,8 +28,10 @@ does not count as a child.
 
 Each child runs in its own systemd scope in `claude.slice`, capped at kv
 `child-memory-mb` MB of memory (default 900, plus half that in swap) and
-`child-tasks` tasks (default 512). `scripts/child` starts one only with that
-much memory free. Raise a scope's caps for repos with heavy builds.
+`child-tasks` tasks (default 512). Past the cap, the kernel kills one process in
+the child, usually the largest, and the rest go on.
+`scripts/child` starts a child only with its whole cap free, so a cap above
+what the machine can spare keeps that scope's children waiting.
 
 ## Rules
 

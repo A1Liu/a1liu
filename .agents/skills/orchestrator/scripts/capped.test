@@ -24,6 +24,8 @@ check "runs in claude.slice" "$(sed -n 1p <<<"$out" | grep -o '/claude\.slice/[^
 check "memory cap" "$(sed -n 2p <<<"$out")" $((64 * 1048576))
 check "swap cap" "$(sed -n 3p <<<"$out")" $((32 * 1048576))
 check "task cap" "$(sed -n 4p <<<"$out")" 16
+hog='python3 -c "bytearray(400 << 20)"; echo "hog=$?"; echo alive'
+check "an out-of-memory kill spares the rest" "$("$capped" 64 16 -- /bin/sh -c "$hog" | tr '\n' ' ')" "hog=137 alive "
 check "exit status passes through" "$("$capped" 64 16 -- /bin/sh -c 'exit 5' && echo 0 || echo $?)" 5
 check "refuses a zero memory cap" "$("$capped" 0 16 -- /bin/true 2>/dev/null && echo ran || echo $?)" 1
 check "refuses a bad task cap" "$("$capped" 64 many -- /bin/true 2>/dev/null && echo ran || echo $?)" 1
