@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+usage: brief <scope> <task id> <orchestrator name> < details
+  fills repo-brief.md for the task, with the details from stdin and a bullet
+  for each kv key brief-extra:<name>, and prints the prompt file it wrote
+EOF
+  exit 2
+}
+
+[ $# -eq 3 ] || usage
+scope=$1 id=$2 orchestrator=$3
+[[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad task id: $id" >&2; exit 1; }
+[[ "$orchestrator" =~ ^[^[:cntrl:]]+$ ]] || { echo "bad orchestrator name: $orchestrator" >&2; exit 1; }
+here=$(cd "$(dirname "$0")" && pwd)
+
+task=$("$here/tasks" "$scope" show "$id" --json 2>/dev/null | jq -c 'if type == "array" then .[0] // empty else empty end') || task=""
+[ -n "$task" ] || { echo "no task $id" >&2; exit 1; }
+title=$(jq -r '.title' <<<"$task")
+repo=$(jq -r '[.labels[]? | select(startswith("repo:"))][0] // "" | ltrimstr("repo:")' <<<"$task")
+[ -n "$repo" ] || { echo "task $id has no repo" >&2; exit 1; }
+
+details=$(cat)
+[[ "$details" =~ [^[:space:]] ]] || { echo "no details on stdin: say what done looks like" >&2; exit 1; }
+extra=$("$here/tasks" "$scope" kv list --json \
+  | jq -r 'to_entries | map(select(.key | startswith("brief-extra:"))) | sort_by(.key)[] | "- \(.value)"')
+
+brief=$(<"$here/../repo-brief.md")
+brief=${brief//"<repo>"/"$repo"}
+brief=${brief//"<task id>"/"$id"}
+brief=${brief//"<orchestrator name>"/"$orchestrator"}
+brief=${brief//"<title>"/"$title"}
+brief=${brief//"<what done looks like, links, constraints>"/"$details"}
+
+prompt="$HOME/.local/share/orchestrator/$scope/prompts/$id.md"
+mkdir -p "$(dirname "$prompt")"
+printf '%s\n' "$brief" ${extra:+"$extra"} > "$prompt"
+echo "$prompt"

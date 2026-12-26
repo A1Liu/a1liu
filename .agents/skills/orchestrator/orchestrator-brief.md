@@ -109,10 +109,9 @@ Give a task to its repo's child:
 1. Pick from `task next`. It lists tasks with the user's go,
    at most one per repo, and none for a repo with a task still in progress.
    It never lists a backlog task.
-2. Fill in `.agents/skills/orchestrator/repo-brief.md`, with your own
-   `ListAgents` name,
-   and write it to
-   `~/.local/share/orchestrator/<scope>/prompts/<task id>.md`.
+2. Write the brief with `scripts/brief <scope> <task id> "<your ListAgents
+   name>"`, with what done looks like, links and constraints on stdin. Pass
+   the prompt file it prints to step 3 or 4.
 3. `scripts/child <scope> handoff ~/code/<repo> <prompt file>`. It pastes the
    brief into the running child's session, and the brief has the child switch
    to branch `<task id>` off `origin/main`. It needs no free slot.
