@@ -29,6 +29,7 @@ write=() deny_write=() read=() hide=(
 
 path() {
   [[ "$1" = /* ]] || { echo "not an absolute path: $1" >&2; exit 2; }
+  [[ "$1" != *[[:cntrl:]]* ]] || { echo "bad path: $1" >&2; exit 2; }
   echo "${1%/}"
 }
 
@@ -50,7 +51,7 @@ while [ $# -gt 0 ]; do
 done
 
 list() {
-  if [ $# -eq 0 ]; then echo '[]'; else printf '%s\n' "$@" | jq -R . | jq -s .; fi
+  jq -nc '$ARGS.positional' --args "$@"
 }
 
 jq -n \
@@ -73,4 +74,4 @@ jq -n \
     },
     network: ({allowedDomains: $hosts} + if $sockets then {allowAllUnixSockets: true} else {} end)
   }
-} + if ($env | length) > 0 then {env: ($env | map(capture("^(?<key>[^=]+)=(?<value>.*)$")) | from_entries)} else {} end'
+} + if ($env | length) > 0 then {env: ($env | map(index("=") as $i | {key: .[:$i], value: .[$i + 1:]}) | from_entries)} else {} end'

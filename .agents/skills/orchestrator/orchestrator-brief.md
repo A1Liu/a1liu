@@ -170,8 +170,14 @@ default.
   and it reaches only the preset's hosts.
 - A running child keeps the settings it started with. Stop and resume it to
   change them.
-- If the sandbox cannot start, the child does not start. Tell the user, and
-  leave the task queued.
+- If the sandbox setting or the preset fails, `scripts/child` refuses before
+  it makes the worktree. Tell the user, and leave the task queued.
+- If Claude exits at once in a new sandboxed child, its sandbox could not
+  start, and no session was recorded. Tell the user, then
+  `scripts/child <scope> stop <task id>`. Once they fix it, remove the unused
+  worktree and branch with
+  `git -C ~/code/<repo> worktree remove ~/code/<repo>-worktrees/<task id>`
+  and `git -C ~/code/<repo> branch -D <task id>`, then start it again.
 - Your own session is never sandboxed yet.
 
 ## The user's task list

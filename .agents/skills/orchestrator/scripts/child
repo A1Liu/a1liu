@@ -152,15 +152,20 @@ worktree() {
   echo "$(dirname "$repo")/$(basename "$repo")-worktrees/$2"
 }
 
-sandboxed() {
-  [ "$1" != "$orchestrator" ] && [ "$("$(dirname "$0")/tasks" "$scope" kv get sandbox 2>/dev/null)" = on ]
+sandbox_settings() {
+  local value
+  [ "$1" != "$orchestrator" ] || return 0
+  if ! value=$("$(dirname "$0")/tasks" "$scope" kv get sandbox 2>&1); then
+    [ "$value" = "sandbox (not set)" ] && return 0
+    echo "cannot read the sandbox setting: $value" >&2
+    exit 1
+  fi
+  [ "$value" = on ] || { echo "the sandbox setting is $value: set it to on, or clear it" >&2; exit 1; }
+  "$(dirname "$0")/../../sandbox/scripts/preset" child "$2" --hide "$HOME/.local/share/orchestrator" | jq -c .
 }
 
 launch() {
-  local mode="$1" dir="$2" name="$3" id="$4" prompt="${5:-}" settings=""
-  if sandboxed "$name"; then
-    settings=$("$(dirname "$0")/../../sandbox/scripts/preset" child "$dir" --hide "$HOME/.local/share/orchestrator" | jq -c .)
-  fi
+  local mode="$1" dir="$2" name="$3" id="$4" prompt="${5:-}" settings="${6:-}"
   tmux has-session -t "=$tmux_session" 2>/dev/null || tmux new-session -d -s "$tmux_session" 9>&-
   tmux new-window -d -t "$tmux_session:" -n "$name" -c "$dir" \
     -e "CHILD_MODE=$mode" -e "CHILD_NAME=$(title "$name")" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
@@ -170,10 +175,11 @@ launch() {
 }
 
 start() {
-  local id dir="$1"
+  local id dir="$1" settings
   check "$1" "$2"
   [ -r "$3" ] || { echo "no prompt file $3" >&2; exit 1; }
   admit "$2"
+  settings=$(sandbox_settings "$2" "$1")
   if [ "$2" != "$orchestrator" ]; then
     dir=$(worktree "$1" "$2")
     [ ! -e "$dir" ] || { echo "worktree $dir already exists: resume it, or pick another name" >&2; exit 1; }
@@ -182,11 +188,11 @@ start() {
   fi
   id=$(cat /proc/sys/kernel/random/uuid)
   echo "id: $id"
-  launch start "$dir" "$2" "$id" "$(realpath "$3")"
+  launch start "$dir" "$2" "$id" "$(realpath "$3")" "$settings"
 }
 
 resume() {
-  local dir="$1"
+  local dir="$1" settings
   check "$1" "$2"
   admit "$2"
   [[ "$3" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $3" >&2; exit 1; }
@@ -194,7 +200,8 @@ resume() {
     dir=$(worktree "$1" "$2")
     [ -d "$dir" ] || { echo "no worktree $dir" >&2; exit 1; }
   fi
-  launch resume "$dir" "$2" "$3"
+  settings=$(sandbox_settings "$2" "$dir")
+  launch resume "$dir" "$2" "$3" "" "$settings"
 }
 
 trust() {
