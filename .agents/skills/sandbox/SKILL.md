@@ -1,6 +1,6 @@
 ---
 name: sandbox
-description: Build Claude Code sandbox settings for a session limited to given paths and hosts. Use when a session or launcher should start Claude sandboxed, or to change what a sandboxed session can reach.
+description: Build Claude Code sandbox settings for a session limited to given paths and hosts, or wrap a whole session in bubblewrap. Use when a session or launcher should start Claude sandboxed, or to change what a sandboxed session can reach.
 ---
 
 # Sandbox
@@ -47,12 +47,32 @@ session. Extra options pass through to `settings`.
 - `orchestrator`: not built yet. A sandboxed orchestrator cannot reach tmux,
   so it needs a way to start and stop children from inside the sandbox first.
 
+## Wrap the whole process
+
+`scripts/wrap child <worktree> <config dir> -- <command>...` runs the command
+in bubblewrap, not only its Bash commands. Pass the preset's settings to the
+command too, for its host list. Inside:
+
+- The command writes only the worktree, the repo's git store, the config dir
+  and `~/.cache/claude-children`. In the git store, `config`, `hooks`, `info`
+  and the other worktrees stay read-only.
+- `CLAUDE_CONFIG_DIR` is the config dir. It sees the user's `CLAUDE.md`,
+  `settings.json`, `hooks`, `skills` and `agents` read-only, and keeps its own
+  login, sessions and transcripts. A new config dir starts logged out.
+- Hidden: `~/.claude`, `~/.claude.json`, `~/.local/share/claude` except the
+  command itself, `~/.local/share/orchestrator`, `/run/user/<uid>` and the
+  system bus. `/tmp` is empty and private, so no tmux or other socket there
+  is reachable.
+- It has its own process, IPC and user namespaces, so it cannot see or signal
+  the user's processes. It shares the network.
+
 ## Not here yet
 
 Each of these builds on the scripts above as its own change:
 
-- Per-child bubblewrap: wrap the whole `claude` process, not only its
-  commands. Add a launcher script beside `preset`.
+- A private network: the wrapped process shares the host network, so
+  abstract Unix sockets stay reachable, and only its Bash commands get the
+  host list.
 - Token scoping: give a session only the tokens it needs. Add a `settings`
   option that clears the other token variables.
 - Host allow-lists: a per-preset host list in place of the fixed default

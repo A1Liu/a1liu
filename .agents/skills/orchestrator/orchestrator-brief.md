@@ -177,6 +177,12 @@ default.
   writes only its worktree, the repo's git store and caches. It cannot see
   Claude's own state, tmux, the user's bus or `~/.local/share/orchestrator`,
   and it reaches only the preset's hosts.
+- Full: `scripts/tasks <scope> kv set sandbox full` also runs the whole
+  `claude` process in bubblewrap, through the sandbox skill's `wrap`. Each
+  repo's child gets its own Claude config in
+  `~/.local/share/claude-children/<scope>/<repo>`, so it starts logged out:
+  the user logs in once per repo with `/login` in its window. A child started
+  in one mode resumes only in the same mode.
 - A running child keeps the settings it started with, also for tasks handed
   to it. Stop and resume it to change them.
 - If `scripts/child` refuses over the sandbox, tell the user and leave the

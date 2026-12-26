@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  echo "usage: wrap child <worktree> <config dir> [--] <command> [<arg>]..." >&2
+  exit 2
+}
+
+bwrap=$(command -v bwrap || echo "$HOME/.nix-profile/bin/bwrap")
+[ -x "$bwrap" ] || { echo "no bwrap: install bubblewrap" >&2; exit 1; }
+uid=$(id -u)
+args=(
+  --ro-bind / /
+  --dev /dev
+  --proc /proc
+  --tmpfs /tmp
+  --unshare-all --share-net
+  --die-with-parent
+)
+
+hide() {
+  if [ -d "$1" ]; then
+    args+=(--tmpfs "$1")
+  elif [ -e "$1" ] || [ -L "$1" ]; then
+    args+=(--ro-bind /dev/null "$1")
+  fi
+}
+
+bind() {
+  args+=("$1" "$2" "$2")
+}
+
+child() {
+  local worktree config cache="$HOME/.cache/claude-children" common gitdir real name
+  worktree=$(realpath -e "$1") config=$(realpath -m "$2")
+  common=$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
+    && gitdir=$(git -C "$worktree" rev-parse --absolute-git-dir) \
+    || { echo "not a git worktree: $1" >&2; exit 1; }
+  [[ "$gitdir" = "$common/worktrees/"* ]] || { echo "not a linked worktree: $1" >&2; exit 1; }
+  shift 2
+  [ "${1:-}" != -- ] || shift
+  [ $# -ge 1 ] || usage
+  real=$(readlink -f "$(command -v "$1")") || { echo "no command $1" >&2; exit 1; }
+
+  for path in "$HOME/.claude" "$HOME/.claude.json" "$HOME/.local/share/claude" \
+    "$HOME/.local/share/orchestrator" "/run/user/$uid" /run/dbus; do
+    hide "$path"
+  done
+  bind --ro-bind "$real"
+
+  mkdir -p "$config" "$cache"
+  bind --bind "$config"
+  for name in CLAUDE.md settings.json hooks skills agents; do
+    [ -e "$HOME/.claude/$name" ] || continue
+    [ -e "$config/$name" ] || { [ -d "$HOME/.claude/$name" ] && mkdir "$config/$name" || touch "$config/$name"; }
+    args+=(--ro-bind "$(readlink -f "$HOME/.claude/$name")" "$config/$name")
+  done
+  bind --bind "$cache"
+
+  bind --bind "$worktree"
+  bind --bind "$common"
+  for name in config hooks info worktrees; do
+    [ -e "$common/$name" ] && bind --ro-bind "$common/$name"
+  done
+  bind --bind "$gitdir"
+
+  exec "$bwrap" "${args[@]}" \
+    --chdir "$worktree" \
+    --unsetenv TMUX --unsetenv TMUX_PANE --unsetenv SSH_AUTH_SOCK --unsetenv DBUS_SESSION_BUS_ADDRESS \
+    --setenv XDG_RUNTIME_DIR "/run/user/$uid" \
+    --setenv CLAUDE_CONFIG_DIR "$config" \
+    --setenv DISABLE_AUTOUPDATER 1 \
+    -- "$@"
+}
+
+case "${1:-}" in
+  child) [ $# -ge 4 ] || usage; shift; child "$@" ;;
+  *) usage ;;
+esac

@@ -22,6 +22,7 @@ scope="$1"
 tmux_session="orch-$scope"
 orchestrator=orchestrator
 here=$(cd "$(dirname "$0")" && pwd)
+jails="$HOME/.local/share/claude-children/$scope"
 shift
 
 resolve() {
@@ -83,8 +84,19 @@ exited() {
   [ "$(ps -o args= -p "$(tmux display-message -p -t "$(target "$1")" '#{pane_pid}')")" = zsh ]
 }
 
+claude_home() {
+  local home
+  home=$(tmux show-options -wqv -t "$(target "$1")" @claude_home 2>/dev/null) || home=""
+  echo "${home:-$HOME/.claude}"
+}
+
 session_file() {
-  local child
+  local child home
+  home=$(claude_home "$1")
+  if [ "$home" != "$HOME/.claude" ]; then
+    ls -t "$home"/sessions/*.json 2>/dev/null | head -1
+    return
+  fi
   for child in $(ps -o pid= --ppid "$(tmux display-message -p -t "$(target "$1")" '#{pane_pid}')"); do
     [ -f "$HOME/.claude/sessions/$child.json" ] && echo "$HOME/.claude/sessions/$child.json" && return
   done
@@ -103,7 +115,7 @@ session_url() {
     return
   fi
   [[ "$id" =~ ^[0-9a-f-]+$ ]] || return 0
-  transcript=$(find "$HOME/.claude/projects" -maxdepth 2 -name "$id.jsonl" -print -quit)
+  transcript=$(find "$(claude_home "$1")/projects" -maxdepth 2 -name "$id.jsonl" -print -quit)
   [ -z "$transcript" ] || jq -r --argjson started "$started" '
       select(.subtype == "bridge_status" and ((.timestamp // "") | sub("\\.[0-9]+Z$"; "Z") | try (fromdate * 1000) catch 0) >= $started)
       | .url // empty' "$transcript" \
@@ -145,7 +157,9 @@ else
   set -- --session-id "$CHILD_ID" "$(cat "$CHILD_PROMPT")"
 fi
 [ -z "$CHILD_SETTINGS" ] || set -- --settings "$CHILD_SETTINGS" "$@"
-"$HOME/.local/bin/claude" --remote-control "$CHILD_NAME" --permission-mode auto "$@"
+claude=("$HOME/.local/bin/claude")
+[ -z "$CHILD_JAIL" ] || claude=("$CHILD_WRAP" child "$PWD" "$CHILD_JAIL" -- "${claude[@]}")
+"${claude[@]}" --remote-control "$CHILD_NAME" --permission-mode auto "$@"
 exec zsh
 EOS
 )
@@ -198,11 +212,11 @@ of_repo() {
 
 session_dir() {
   local transcript
-  transcript=$(find "$HOME/.claude/projects" -maxdepth 2 -name "$1.jsonl" -print -quit 2>/dev/null)
+  transcript=$(find "$HOME/.claude/projects" "$jails/$name/projects" -maxdepth 2 -name "$1.jsonl" -print -quit 2>/dev/null)
   [ -z "$transcript" ] || jq -Rrn 'first(inputs | fromjson? | .cwd // empty)' "$transcript" 2>/dev/null || true
 }
 
-sandbox_settings() {
+sandbox() {
   local value
   [ "$name" != "$orchestrator" ] || return 0
   if ! value=$("$here/tasks" "$scope" kv get sandbox 2>&1); then
@@ -210,26 +224,35 @@ sandbox_settings() {
     echo "cannot read the sandbox setting: $value" >&2
     exit 1
   fi
-  [ "$value" = on ] || { echo "the sandbox setting is $value: set it to on, or clear it" >&2; exit 1; }
-  "$here/../../sandbox/scripts/preset" child "$1" --hide "$HOME/.local/share/orchestrator" | jq -c .
+  [ "$value" = on ] || [ "$value" = full ] \
+    || { echo "the sandbox setting is $value: set it to on or full, or clear it" >&2; exit 1; }
+  echo "$value"
+}
+
+sandbox_settings() {
+  [ -n "$1" ] || return 0
+  "$here/../../sandbox/scripts/preset" child "$2" --hide "$HOME/.local/share/orchestrator" | jq -c .
 }
 
 launch() {
-  local mode="$1" run="$2" id="$3" prompt="${4:-}" settings="${5:-}"
+  local mode="$1" run="$2" id="$3" prompt="${4:-}" settings="${5:-}" jail=""
+  [ "${6:-}" != full ] || jail="$jails/$name"
   tmux has-session -t "=$tmux_session" 2>/dev/null || tmux new-session -d -s "$tmux_session" 9>&-
   tmux new-window -d -t "$tmux_session:" -n "$name" -c "$run" \
     -e "CHILD_MODE=$mode" -e "CHILD_NAME=$label" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
-    -e "CHILD_SETTINGS=$settings" \
+    -e "CHILD_SETTINGS=$settings" -e "CHILD_JAIL=$jail" -e "CHILD_WRAP=$here/../../sandbox/scripts/wrap" \
     zsh -ic "$run_claude" 9>&-
+  [ -z "$jail" ] || tmux set-option -w -t "$(target "$name")" @claude_home "$jail"
   link "$name"
 }
 
 start() {
-  local id run="$dir" branch="$1" prompt="$2" settings
+  local id run="$dir" branch="$1" prompt="$2" settings mode
   [ -r "$prompt" ] || { echo "no prompt file $prompt" >&2; exit 1; }
   admit
   absent
-  settings=$(sandbox_settings "$dir")
+  mode=$(sandbox)
+  settings=$(sandbox_settings "$mode" "$dir")
   if [ "$name" != "$orchestrator" ]; then
     [[ "$branch" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad task id: $branch" >&2; exit 1; }
     run=$(worktree)
@@ -252,7 +275,7 @@ start() {
   id=$(cat /proc/sys/kernel/random/uuid)
   echo "id: $id"
   record "$id"
-  launch start "$run" "$id" "$(realpath "$prompt")" "$settings"
+  launch start "$run" "$id" "$(realpath "$prompt")" "$settings" "$mode"
 }
 
 handoff() {
@@ -278,7 +301,7 @@ handoff() {
 }
 
 resume() {
-  local run="$dir" id="${1:-}" from settings
+  local run="$dir" id="${1:-}" from settings mode
   if [ -z "$id" ]; then
     id=$("$here/tasks" "$scope" kv get "$key" 2>/dev/null) || id=""
     [ -n "$id" ] || { echo "no session recorded for $who: pass its id" >&2; exit 1; }
@@ -292,9 +315,10 @@ resume() {
     if [ -n "$from" ] && of_repo "$from"; then run=$from; else run=$(worktree); fi
     [ -d "$run" ] || { echo "no worktree $run" >&2; exit 1; }
   fi
-  settings=$(sandbox_settings "$run")
+  mode=$(sandbox)
+  settings=$(sandbox_settings "$mode" "$run")
   record "$id"
-  launch resume "$run" "$id" "" "$settings"
+  launch resume "$run" "$id" "" "$settings" "$mode"
 }
 
 trust() {
