@@ -30,12 +30,18 @@ usage. Inside:
   whether they saw the Remote Control notice into the config dir's
   `.claude.json`, and nothing else from the user's. The theme comes
   from `settings.json`.
-- Hidden: `~/code` except the worktree and the repo's git store, so other
-  repos and the main checkout's files are out of sight. Also hidden: the
-  other children's caches and config dirs, `~/.claude` except its `hooks`,
-  `~/.claude.json`, `~/.local/share/claude` except the command itself,
-  `~/.local/share/orchestrator`, `/run/user/<uid>` and the system bus. `/tmp`
-  is empty and private, so no tmux or other socket there is reachable.
+- `$HOME` is empty apart from, read-only, the nix profile
+  (`~/.nix-profile`, `~/.local/state/nix/profiles`, `~/.config/nix`), the
+  user's git config (`~/.gitconfig`, `~/.gitconfig.local`,
+  `~/.gitignore_global`), `~/.claude/hooks` and the command itself, and,
+  writable, the worktree, the git store, the config dir and the cache. Shell
+  init files, `~/.ssh` and other repos are out of sight. `/run/user/<uid>`
+  and the system bus are hidden, and `/tmp` is empty and private, so no tmux
+  or other socket there is reachable.
+- Environment: only a fixed list of variables passes in, such as `PATH`,
+  `HOME`, the terminal, locale and nix ones, and one credential,
+  `PERSONAL_ACCESS_TOKEN`, for pushing. Other tokens in the user's
+  environment stay out.
 - It has its own process, IPC and user namespaces, so it cannot see or signal
   the user's processes. It shares the network.
 
@@ -46,7 +52,7 @@ Each of these is its own change:
 - A private network with a host allow-list: the wrapped process shares the
   host network, so it reaches any host, and abstract Unix sockets stay
   reachable.
-- Token scoping: give a session only the tokens it needs.
+- Token scoping: `PERSONAL_ACCESS_TOKEN` reaches every child unscoped.
 - Memory caps: a per-session cgroup limit.
 - A scope's own store for bare `bd`.
 - An orchestrator mode. A wrapped orchestrator cannot reach tmux, so it needs

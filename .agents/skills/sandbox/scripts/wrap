@@ -32,6 +32,10 @@ bind() {
   args+=("$1" "$2" "$2")
 }
 
+keep() {
+  [ ! -e "$1" ] || args+=(--ro-bind "$(readlink -f "$1")" "$1")
+}
+
 seed() {
   local target="$1/.credentials.json" copy
   [ -f "$HOME/.claude/.credentials.json" ] || return 0
@@ -68,7 +72,7 @@ onboard() {
 }
 
 child() {
-  local repo worktree config cache common gitdir back real name
+  local repo worktree config cache common gitdir back command real name var
   repo=$(realpath -e "$1") worktree=$(realpath -e "$2") config=$(realpath -m "$3")
   if ! common=$(timeout 5 git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
     || ! gitdir=$(timeout 5 git -C "$worktree" rev-parse --absolute-git-dir); then
@@ -88,16 +92,25 @@ child() {
   cache="$HOME/.cache/claude-children/$cache"
   [ "${1:-}" != -- ] || shift
   [ $# -ge 1 ] || usage
-  real=$(readlink -f "$(command -v "$1")") || { echo "no command $1" >&2; exit 1; }
+  command=$(command -v "$1") || { echo "no command $1" >&2; exit 1; }
+  local -A passed=()
+  for var in PATH HOME USER LOGNAME SHELL HOSTNAME TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION \
+    LANG LC_ALL LC_CTYPE TZ LS_COLORS EDITOR VISUAL GIT_EDITOR NODE_OPTIONS COREPACK_ENABLE_AUTO_PIN \
+    NIX_PROFILES NIX_PATH NIX_SSL_CERT_FILE SSL_CERT_FILE LOCALE_ARCHIVE XDG_DATA_DIRS PERSONAL_ACCESS_TOKEN; do
+    passed[$var]=1
+  done
+  real=$(readlink -f "$command")
 
   mkdir -p "$HOME/.local/share/claude-children"
   chmod 700 "$HOME/.local/share/claude-children"
-  for path in "$HOME/.claude" "$HOME/.claude.json" "$HOME/.local/share/claude" \
-    "$HOME/.local/share/claude-children" "$HOME/.local/share/orchestrator" "/run/user/$uid" /run/dbus \
-    "$HOME/code" "$HOME/.cache/claude-children"; do
+  for path in "$HOME" "/run/user/$uid" /run/dbus; do
     hide "$path"
   done
+  for path in .nix-profile .local/state/nix/profiles .config/nix .gitconfig .gitconfig.local .gitignore_global; do
+    keep "$HOME/$path"
+  done
   bind --ro-bind "$real"
+  [ "$command" = "$real" ] || args+=(--ro-bind "$real" "$command")
   [ ! -d "$HOME/.claude/hooks" ] || bind --ro-bind "$HOME/.claude/hooks"
 
   mkdir -p "$config" "$cache"
@@ -137,16 +150,21 @@ child() {
   ) &
   refresher=$!
   trap 'kill "$refresher" 2>/dev/null' EXIT
-  "$bwrap" "${args[@]}" \
-    --chdir "$worktree" \
-    --unsetenv TMUX --unsetenv TMUX_PANE --unsetenv SSH_AUTH_SOCK --unsetenv DBUS_SESSION_BUS_ADDRESS \
-    --setenv XDG_RUNTIME_DIR "/run/user/$uid" \
-    --setenv CLAUDE_CONFIG_DIR "$config" \
-    --setenv XDG_CACHE_HOME "$cache" \
-    --setenv npm_config_cache "$cache/npm" \
-    --setenv npm_config_store_dir "$cache/pnpm-store" \
-    --setenv DISABLE_AUTOUPDATER 1 \
-    -- "$@"
+  (
+    while IFS= read -r -d '' var; do
+      var=${var%%=*}
+      [ -n "${passed[$var]:-}" ] || export -n "${var?}"
+    done < <(env -0)
+    exec "$bwrap" "${args[@]}" \
+      --chdir "$worktree" \
+      --setenv XDG_RUNTIME_DIR "/run/user/$uid" \
+      --setenv CLAUDE_CONFIG_DIR "$config" \
+      --setenv XDG_CACHE_HOME "$cache" \
+      --setenv npm_config_cache "$cache/npm" \
+      --setenv npm_config_store_dir "$cache/pnpm-store" \
+      --setenv DISABLE_AUTOUPDATER 1 \
+      -- "$@"
+  )
 }
 
 case "${1:-}" in
