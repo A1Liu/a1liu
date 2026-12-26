@@ -103,7 +103,8 @@ the task with that real path, so one repo has one label.
 
 Children run in tmux windows through `scripts/child`, one per repo, each a
 Remote Control session the user can open. A child carries its repo's tasks one
-after another, in one session and one worktree. Run at most two at once.
+after another, in one session and one worktree. Run at most two at once. Run
+`scripts/child` with no arguments for its usage.
 
 Give a task to its repo's child:
 
@@ -114,9 +115,9 @@ Give a task to its repo's child:
    name>"`, with what done looks like, links and constraints on stdin. Pass
    the prompt file it prints to step 3 or 4. A rule every child's brief needs
    goes in kv key `brief-extra:<name>`.
-3. `scripts/child <scope> handoff ~/code/<repo> <prompt file>`. It pastes the
-   brief into the running child's session, and the brief has the child switch
-   to branch `<task id>` off `origin/main`. It needs no free slot.
+3. `scripts/child <scope> handoff ~/code/<repo> <prompt file>`. It needs no
+   free slot. The brief has the child switch to branch `<task id>` off
+   `origin/main`.
 4. With no child running for the repo,
    `scripts/child <scope> start ~/code/<repo> <task id> <prompt file>`. It
    makes the worktree `~/code/<repo>-worktrees/<scope>`, or reuses it if it
@@ -125,20 +126,19 @@ Give a task to its repo's child:
    a symlink, the worktree goes beside its real path. When it says `wait`,
    free a slot (below) if a running child's repo has no task in progress;
    otherwise leave the task queued and try later.
-5. `handoff` and `start` print the session id and the claude.ai link. Run
-   `task start <task id> <session id> <link>`. With no link yet, pass `none`,
-   then run `task start` again once `scripts/child <scope> link ~/code/<repo>`
-   prints one.
+5. Run `task start <task id> <session id> <link>` with the id and link that
+   `handoff` or `start` prints. With no link yet, pass `none`, then run
+   `task start` again once `scripts/child <scope> link ~/code/<repo>` prints
+   one.
 
 Then:
 
 - Resume: `scripts/child <scope> resume ~/code/<repo>` runs in the worktree
-  its session ran in. Pass a session id from `task session <task id>` to pick
-  another.
-- Link again: `scripts/child <scope> link ~/code/<repo>`.
+  its session ran in. `task session <task id>` gives a session id to pass
+  instead.
 - A window named by task id comes from before children were kept per repo.
   Stop it once its task waits on review, so the repo can get a child of its
-  own. Run `scripts/child` with no arguments for its usage.
+  own.
 - Keep a repo's child when its task goes to review, merges or closes: it
   takes the repo's next task, or the user's rework.
 - Free a slot: when another repo needs a slot, pick a child whose repo has
