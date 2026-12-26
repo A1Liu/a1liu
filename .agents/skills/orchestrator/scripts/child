@@ -158,6 +158,7 @@ else
 fi
 claude=("$HOME/.local/bin/claude")
 [ -z "$CHILD_JAIL" ] || claude=("$CHILD_WRAP" child "$CHILD_REPO" "$PWD" "$CHILD_JAIL" -- "${claude[@]}")
+[ -z "$CHILD_MEMORY" ] || claude=("$CHILD_CAPPED" "$CHILD_MEMORY" "$CHILD_TASKS" -- "${claude[@]}")
 "${claude[@]}" --remote-control "$CHILD_NAME" --permission-mode auto "$@"
 exec zsh
 EOS
@@ -169,14 +170,27 @@ running_children() {
   done | awk -v skip="$orchestrator" '$1 != skip && $2 != "zsh" && ($2 != "bash" || $3 != "")' | wc -l
 }
 
+cap() {
+  local value
+  if ! value=$("$here/tasks" "$scope" kv get "$1" 2>&1); then
+    [ "$value" = "$1 (not set)" ] && { echo "$2"; return; }
+    echo "cannot read $1: $value" >&2
+    exit 1
+  fi
+  [[ "$value" =~ ^[1-9][0-9]*$ ]] || { echo "$1 is $value: set it to a whole number, or clear it" >&2; exit 1; }
+  echo "$value"
+}
+
 admit() {
   exec 9> "$HOME/.local/share/orchestrator/.child.lock"
   flock 9
-  if [ "$name" != "$orchestrator" ] && (( $(running_children) >= 2 )); then
-    echo "wait: two children already running" >&2
-    exit 1
+  memory="" tasks=""
+  if [ "$name" != "$orchestrator" ]; then
+    (( $(running_children) < 2 )) || { echo "wait: two children already running" >&2; exit 1; }
+    memory=$(cap child-memory-mb 900)
+    tasks=$(cap child-tasks 512)
   fi
-  "$here/admit" >/dev/null
+  "$here/admit" ${memory:+"$memory"} >/dev/null
 }
 
 absent() {
@@ -261,6 +275,7 @@ launch() {
   tmux new-window -d -t "$tmux_session:" -n "$name" -c "$run" \
     -e "CHILD_MODE=$mode" -e "CHILD_NAME=$label" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
     -e "CHILD_JAIL=$jail" -e "CHILD_REPO=$dir" -e "CHILD_WRAP=$here/../../sandbox/scripts/wrap" \
+    -e "CHILD_MEMORY=$memory" -e "CHILD_TASKS=$tasks" -e "CHILD_CAPPED=$here/capped" \
     zsh -ic "$run_claude" 9>&-
   [ -z "$jail" ] || tmux set-option -w -t "$(target "$name")" @claude_home "$jail"
   link "$name"

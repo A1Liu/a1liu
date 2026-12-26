@@ -26,6 +26,11 @@ store, prompts or windows. Memory and the two-child limit are shared by every
 scope, and `scripts/child` enforces both. Your own window, `orchestrator`,
 does not count as a child.
 
+Each child runs in its own systemd scope in `claude.slice`, capped at kv
+`child-memory-mb` MB of memory (default 900, plus half that in swap) and
+`child-tasks` tasks (default 512). `scripts/child` starts one only with that
+much memory free. Raise a scope's caps for repos with heavy builds.
+
 ## Rules
 
 - Tasks live outside every repo. Never copy task text into a repo: this one is
