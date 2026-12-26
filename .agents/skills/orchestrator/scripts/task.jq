@@ -28,7 +28,7 @@ def link($text; $url): if $url | type == "string" and startswith("https://") the
 def pr_url: .external_ref // "" | select(startswith("https://"));
 def dedupe: reduce .[] as $x ([]; if any(.[]; . == $x) then . else . + [$x] end);
 def pr_links:
-  [((.notes // "") | scan("pr: (\\S+)") | .[0]), (.external_ref // "")]
+  [((.notes // "") | scan("(?m)^pr: (\\S+)") | .[0]), (.external_ref // "")]
   | map(select(startswith("https://"))) | dedupe;
 def prs: pr_links[] | link(capture("/(?<r>[^/]+)/pull/(?<n>[0-9]+)") // {} | if .n then "\(.r)#\(.n)" else "PR" end; .);
 def review_refs: [(.notes // "") | scan("(?m)^ref: (.+)$") | .[0]] | dedupe;
@@ -69,7 +69,7 @@ def pr_pattern: "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9
 def pr_urls:
   (.external_ref // "") as $ref
   | if $ref != "" and ($ref | test(pr_pattern) | not) then []
-    else [([$ref] + [(.notes // "") | scan("pr: (\\S+)") | .[0]])[] | select(test(pr_pattern))] | unique end;
+    else [([$ref] + [(.notes // "") | scan("(?m)^pr: (\\S+)") | .[0]])[] | select(test(pr_pattern))] | unique end;
 def pr_rows:
   .[]
   | select(.status != "closed")
