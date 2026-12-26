@@ -25,11 +25,7 @@ runs from the repo's main checkout, even when you run `spawn` from a worktree.
    session `orch-<scope>`. Pass `<repo>`, the repo's path under `~/code` such
    as `foo` or `repos/foo`, to limit it to tasks for that repo.
 3. It prints the session id and the claude.ai link. Give the user the link.
-   - A folder trust prompt: ask the user, then run
-     `scripts/child <scope> trust orchestrator`.
-   - `window orchestrator already exists`: run
-     `scripts/child <scope> link orchestrator` for its link.
-   - Any other refusal: tell the user what it said.
+   If it refuses, follow what it says, or tell the user.
 
 ## Resume one
 

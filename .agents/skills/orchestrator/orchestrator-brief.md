@@ -114,21 +114,15 @@ Give a task to its repo's child:
    the prompt file it prints to step 3 or 4.
 3. `scripts/child <scope> handoff ~/code/<repo> <prompt file>`. It pastes the
    brief into the running child's session, and the brief has the child switch
-   to branch `<task id>` off `origin/main`. It needs no free slot. It exits 1
-   and says why when no child runs for the repo, Claude exited, or a prompt
-   waits.
+   to branch `<task id>` off `origin/main`. It needs no free slot.
 4. With no child running for the repo,
    `scripts/child <scope> start ~/code/<repo> <task id> <prompt file>`. It
    makes the worktree `~/code/<repo>-worktrees/<scope>`, or reuses it if it
    is clean, on branch `<task id>`, and starts the child there. The branch
-   comes off `origin/main` unless it already exists. When `~/code/<repo>` is a symlink, the worktree goes beside its real
-   path. It refuses with `wait` when two children already run in any scope,
-   or when `scripts/admit` finds too little memory. Then free a slot (below)
-   if a running child's repo has no task in progress; otherwise leave the task
-   queued and try later. If it reports a folder trust prompt, ask the user.
-   Once they agree, `scripts/child <scope> trust ~/code/<repo>` accepts it and
-   prints the link. It exits 1 and says why when Claude exited, another prompt
-   waits, or no link came within a minute.
+   comes off `origin/main` unless it already exists. When `~/code/<repo>` is
+   a symlink, the worktree goes beside its real path. When it says `wait`,
+   free a slot (below) if a running child's repo has no task in progress;
+   otherwise leave the task queued and try later.
 5. `handoff` and `start` print the session id and the claude.ai link. Run
    `task start <task id> <session id> <link>`. With no link yet, pass `none`,
    then run `task start` again once `scripts/child <scope> link ~/code/<repo>`
@@ -136,15 +130,13 @@ Give a task to its repo's child:
 
 Then:
 
-- Resume: `scripts/child <scope> resume ~/code/<repo>`. It resumes the
-  session last recorded for the repo, in the worktree that session ran in.
-  Pass a session id from `task session <task id>` to pick another. It
-  refuses while the repo's window still exists.
+- Resume: `scripts/child <scope> resume ~/code/<repo>` runs in the worktree
+  its session ran in. Pass a session id from `task session <task id>` to pick
+  another.
 - Link again: `scripts/child <scope> link ~/code/<repo>`.
 - A window named by task id comes from before children were kept per repo.
-  `link`, `trust` and `stop` take its window name. Stop it once its task
-  waits on review, so the repo can get a child of its own. `resume` refuses
-  a session that still runs in another window.
+  Stop it once its task waits on review, so the repo can get a child of its
+  own. Run `scripts/child` with no arguments for its usage.
 - Keep a repo's child when its task goes to review, merges or closes: it
   takes the repo's next task, or the user's rework.
 - Free a slot: when another repo needs a slot, pick a child whose repo has
@@ -180,16 +172,15 @@ default.
   writes only its worktree, the repo's git store and caches. It cannot see
   Claude's own state, tmux, the user's bus or `~/.local/share/orchestrator`,
   and it reaches only the preset's hosts.
-- A running child keeps the settings it started with. Stop and resume it to
-  change them.
-- If the sandbox setting or the preset fails, `scripts/child` refuses before
-  it makes the worktree. Tell the user, and leave the task queued.
+- A running child keeps the settings it started with, also for tasks handed
+  to it. Stop and resume it to change them.
+- If `scripts/child` refuses over the sandbox, tell the user and leave the
+  task queued.
 - If Claude exits at once in a new sandboxed child, its sandbox could not
-  start, and no session was recorded. Tell the user, then
-  `scripts/child <scope> stop <task id>`. Once they fix it, remove the unused
-  worktree and branch with
-  `git -C ~/code/<repo> worktree remove ~/code/<repo>-worktrees/<task id>`
-  and `git -C ~/code/<repo> branch -D <task id>`, then start it again.
+  start, and its recorded session never ran: don't resume it. Tell the user,
+  `task park` the task, then `scripts/child <scope> stop ~/code/<repo>`. Once
+  they fix it, start the task again. `start` reuses the worktree and branch, and records a new
+  session.
 - Your own session is never sandboxed yet.
 
 ## The user's task list
