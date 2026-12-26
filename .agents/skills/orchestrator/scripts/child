@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: child <scope> start <repo> <name> <prompt file> | resume <repo> <name> <id> | link|trust|stop <name>" >&2
+  echo "usage: child <scope> start <repo>... <name> <prompt file> | resume <repo>... <name> <id> | link|trust|stop <name>" >&2
   exit 2
 }
 
@@ -113,6 +113,9 @@ if [ "$CHILD_MODE" = resume ]; then
 else
   set -- --session-id "$CHILD_ID" "$(cat "$CHILD_PROMPT")"
 fi
+for dir in ${(f)CHILD_ADD_DIRS}; do
+  set -- --add-dir "$dir" "$@"
+done
 "$HOME/.local/bin/claude" --remote-control "$CHILD_NAME" --permission-mode auto "$@"
 exec zsh
 EOS
@@ -135,12 +138,19 @@ admit() {
 }
 
 check() {
-  [ -d "$1" ] || { echo "no directory $1" >&2; exit 1; }
-  [[ "$2" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad name: $2" >&2; exit 1; }
-  [ "$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$(realpath "$1")/.git" ] \
-    || { echo "not a repo's main checkout: $1" >&2; exit 1; }
-  if exists "$2"; then
-    echo "window $2 already exists" >&2
+  local name="$1" repo seen=()
+  shift
+  [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad name: $name" >&2; exit 1; }
+  [ "$name" != "$orchestrator" ] || [ $# -eq 1 ] || { echo "the orchestrator runs from one checkout" >&2; exit 1; }
+  for repo; do
+    [ -d "$repo" ] || { echo "no directory $repo" >&2; exit 1; }
+    [ "$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$(realpath "$repo")/.git" ] \
+      || { echo "not a repo's main checkout: $repo" >&2; exit 1; }
+    [[ " ${seen[*]} " != *" $(realpath "$repo") "* ]] || { echo "repo given twice: $repo" >&2; exit 1; }
+    seen+=("$(realpath "$repo")")
+  done
+  if exists "$name"; then
+    echo "window $name already exists" >&2
     exit 1
   fi
 }
@@ -152,40 +162,56 @@ worktree() {
 }
 
 launch() {
-  local mode="$1" dir="$2" name="$3" id="$4" prompt="${5:-}"
+  local mode="$1" name="$2" id="$3" prompt="$4" dir="$5" env=()
+  shift 5
+  [ $# -eq 0 ] || env=(-e "CHILD_ADD_DIRS=$(printf '%s\n' "$@")" -e CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1)
   tmux has-session -t "=$tmux_session" 2>/dev/null || tmux new-session -d -s "$tmux_session" 9>&-
-  tmux new-window -d -t "$tmux_session:" -n "$name" -c "$dir" \
+  tmux new-window -d -t "$tmux_session:" -n "$name" -c "$dir" "${env[@]}" \
     -e "CHILD_MODE=$mode" -e "CHILD_NAME=$(title "$name")" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
     zsh -ic "$run_claude" 9>&-
   link "$name"
 }
 
 start() {
-  local id dir="$1"
-  check "$1" "$2"
-  [ -r "$3" ] || { echo "no prompt file $3" >&2; exit 1; }
-  admit "$2"
-  if [ "$2" != "$orchestrator" ]; then
-    dir=$(worktree "$1" "$2")
-    [ ! -e "$dir" ] || { echo "worktree $dir already exists: resume it, or pick another name" >&2; exit 1; }
-    git -C "$1" -c core.hooksPath=/dev/null fetch -q origin main
-    git -C "$1" -c core.hooksPath=/dev/null worktree add -q --no-track "$dir" -b "$2" origin/main
+  local name="${*: -2:1}" prompt="${!#}" repos=("${@:1:$#-2}") dirs=() id i
+  check "$name" "${repos[@]}"
+  [ -r "$prompt" ] || { echo "no prompt file $prompt" >&2; exit 1; }
+  admit "$name"
+  if [ "$name" = "$orchestrator" ]; then
+    dirs=("${repos[0]}")
+  else
+    for i in "${!repos[@]}"; do
+      dirs+=("$(worktree "${repos[i]}" "$name")")
+      [ ! -e "${dirs[i]}" ] || { echo "worktree ${dirs[i]} already exists: resume it, or pick another name" >&2; exit 1; }
+      ! git -C "${repos[i]}" rev-parse -q --verify "refs/heads/$name" >/dev/null \
+        || { echo "branch $name already exists in ${repos[i]}: pick another name" >&2; exit 1; }
+    done
+    for i in "${!repos[@]}"; do
+      git -C "${repos[i]}" -c core.hooksPath=/dev/null fetch -q origin main
+    done
+    for i in "${!repos[@]}"; do
+      git -C "${repos[i]}" -c core.hooksPath=/dev/null worktree add -q --no-track "${dirs[i]}" -b "$name" origin/main
+    done
   fi
   id=$(cat /proc/sys/kernel/random/uuid)
   echo "id: $id"
-  launch start "$dir" "$2" "$id" "$(realpath "$3")"
+  launch start "$name" "$id" "$(realpath "$prompt")" "${dirs[@]}"
 }
 
 resume() {
-  local dir="$1"
-  check "$1" "$2"
-  admit "$2"
-  [[ "$3" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $3" >&2; exit 1; }
-  if [ "$2" != "$orchestrator" ]; then
-    dir=$(worktree "$1" "$2")
-    [ -d "$dir" ] || { echo "no worktree $dir" >&2; exit 1; }
+  local name="${*: -2:1}" id="${!#}" repos=("${@:1:$#-2}") dirs=() repo
+  check "$name" "${repos[@]}"
+  admit "$name"
+  [[ "$id" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $id" >&2; exit 1; }
+  if [ "$name" = "$orchestrator" ]; then
+    dirs=("${repos[0]}")
+  else
+    for repo in "${repos[@]}"; do
+      dirs+=("$(worktree "$repo" "$name")")
+      [ -d "${dirs[-1]}" ] || { echo "no worktree ${dirs[-1]}" >&2; exit 1; }
+    done
   fi
-  launch resume "$dir" "$2" "$3"
+  launch resume "$name" "$id" "" "${dirs[@]}"
 }
 
 trust() {
@@ -231,8 +257,8 @@ stop() {
 }
 
 case "${1:-}" in
-  start) [ $# -eq 4 ] || usage; start "$2" "$3" "$4" ;;
-  resume) [ $# -eq 4 ] || usage; resume "$2" "$3" "$4" ;;
+  start) [ $# -ge 4 ] || usage; shift; start "$@" ;;
+  resume) [ $# -ge 4 ] || usage; shift; resume "$@" ;;
   link) [ $# -eq 2 ] || usage; exists "$2" || { echo "no window $2" >&2; exit 1; }; link "$2" ;;
   trust) [ $# -eq 2 ] || usage; trust "$2" ;;
   stop) [ $# -eq 2 ] || usage; stop "$2" ;;

@@ -8,12 +8,12 @@ review_label=review
 usage() {
   cat >&2 <<'EOF'
 usage: task <scope> <command>
-  todo <repo> <title>                  add a task that waits for the user's go
+  todo <repo>... <title>               add a task that waits for the user's go
   user <title> [<task id>]             add a task for the user, blocking <task id>
   go <id>                              the user gave the go
   hold <id>                            wait for the user's go again
   after <id> <blocker id>              wait until the blocker closes
-  next                                 tasks that may start now: id and repo
+  next                                 tasks that may start now: id and repos
   start <id> <session id> <link>       a child session works on it
   session <id>                         the child's session id and link
   stuck <id> <reason>                  the child cannot go on
@@ -53,15 +53,26 @@ repo_dir() {
   "$(dirname "$0")/repo" dir "$1" 2>/dev/null
 }
 
+repo_labels() {
+  tasks list --json --limit 0 \
+    | jq -r '[.[].labels // [] | .[] | select(startswith("repo:")) | ltrimstr("repo:")] | unique[]'
+}
+
+present_repos() {
+  local repo dir
+  repo_labels | while IFS= read -r repo; do
+    dir=$(repo_dir "$repo") || continue
+    [ ! -d "$dir" ] || jq -n --arg repo "$repo" '{ ($repo): true }'
+  done | jq -s 'add // {}'
+}
+
 repo_urls() {
   local repo dir url
-  tasks list --json --limit 0 \
-    | jq -r '[.[].labels // [] | .[] | select(startswith("repo:")) | ltrimstr("repo:")] | unique[]' \
-    | while IFS= read -r repo; do
-        dir=$(repo_dir "$repo") || continue
-        url=$(https_url "$(git -C "$dir" remote get-url origin 2>/dev/null || true)")
-        [ -z "$url" ] || jq -n --arg repo "$repo" --arg url "$url" '{ ($repo): $url }'
-      done | jq -s 'add // {}'
+  repo_labels | while IFS= read -r repo; do
+    dir=$(repo_dir "$repo") || continue
+    url=$(https_url "$(git -C "$dir" remote get-url origin 2>/dev/null || true)")
+    [ -z "$url" ] || jq -n --arg repo "$repo" --arg url "$url" '{ ($repo): $url }'
+  done | jq -s 'add // {}'
 }
 
 pr_get() {
@@ -166,9 +177,12 @@ query() {
 
 case "$command" in
   todo)
-    need $# 2
-    repo=$("$(dirname "$0")/repo" label "$1")
-    tasks q -l "$todo_label,repo:$repo" -- "$2"
+    [ $# -ge 2 ] || usage
+    labels=$todo_label
+    for repo in "${@:1:$#-1}"; do
+      labels+=",repo:$("$(dirname "$0")/repo" label "$repo")"
+    done
+    tasks q -l "$labels" -- "${!#}"
     ;;
   user)
     need $# 1 2
@@ -191,9 +205,8 @@ case "$command" in
     ;;
   next)
     need $# 0
-    query next | while IFS=$'\t' read -r id repo; do
-      if dir=$(repo_dir "$repo") && [ -d "$dir" ]; then printf '%s\t%s\n' "$id" "$repo"; fi
-    done
+    repos=$(present_repos)
+    query next
     ;;
   start)
     need $# 3

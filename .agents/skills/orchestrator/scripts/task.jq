@@ -1,5 +1,5 @@
 def has_label($l): (.labels // []) | index($l) != null;
-def repo: [(.labels // [])[] | select(startswith("repo:")) | ltrimstr("repo:")] | first;
+def repos: [(.labels // [])[] | select(startswith("repo:")) | ltrimstr("repo:")] | unique;
 def active: .status == "in_progress" or .status == "hooked" or .status == "blocked";
 
 def blockers: $blocked | map({ key: .id, value: (.blocked_by // []) }) | from_entries;
@@ -17,10 +17,14 @@ def category($blockers):
 def next:
   blockers as $blockers
   | tasks as $tasks
-  | [$tasks[] | select(active and (has_label($user) | not)) | repo] as $busy
-  | [$tasks[] | select(category($blockers) == "progress" and .status == "open" and repo != null and (repo as $r | $busy | index($r) | not))]
-  | sort_by(.priority, .created_at) | group_by(repo) | map(first) | sort_by(.priority, .created_at)[]
-  | "\(.id)\t\(repo)";
+  | [$tasks[] | select(active and (has_label($user) | not)) | repos[]] as $busy
+  | [$tasks[] | select(category($blockers) == "progress" and .status == "open" and (repos | length > 0) and all(repos[]; $repos[.] == true))]
+  | sort_by(.priority, .created_at)
+  | reduce .[] as $t ({ busy: $busy, next: [] };
+      . as $s | if [$t | repos[] | IN($s.busy[])] | any then .
+      else .busy += ($t | repos) | .next += [$t] end)
+  | .next[]
+  | [.id, repos[]] | join("\t");
 
 def link($text; $url): if $url | type == "string" and startswith("https://") then "[\($text)](\($url))" else $text end;
 def pr_url: .external_ref // "" | select(startswith("https://"));
@@ -36,7 +40,7 @@ def list:
   | def line:
       . as $t
       | ([row]
-         + [repo // empty | link(.; $repos[.])]
+         + [repos[] | link(.; $repos[.])]
          + [session] + [pr]
          + [.metadata.stuck // empty | "stuck: \(.)"]
          + [$blockers[.id] // [] | select(length > 0)

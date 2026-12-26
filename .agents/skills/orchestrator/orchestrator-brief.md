@@ -54,11 +54,12 @@ A `<repo>` is the main checkout's path under `~/code`, such as `foo` or
 `repos/foo`. Each part holds letters, digits, `.`, `_` and `-`, starts with a
 letter, digit or `_`, and does not end in `-worktrees`. It may pass through
 symlinks if the real path follows the same rules under `~/code`. `todo` labels
-the task with that real path, so one repo has one label.
+the task with that real path, so one repo has one label. A task that changes
+several repos names each of them, and gets one `repo:` label per repo.
 
 | When | Run |
 | --- | --- |
-| The user asks for repo work | `todo <repo> "<title>"`. It waits for the user's go |
+| The user asks for repo work | `todo <repo>... "<title>"`. It waits for the user's go |
 | The user gives the go | `go <task>` |
 | The user takes the go back | `hold <task>` |
 | The user must act or decide | `user "<title>" [<task it unblocks>]`, one task per action |
@@ -97,13 +98,17 @@ Start one for a task:
 
 1. Pick from `task next`. It lists tasks with the user's go,
    at most one per repo, and none for a repo that already has one running.
+   Each line is the task id, then its repos. A task with several repos waits
+   until none of them is busy.
 2. Fill in `.agents/skills/orchestrator/repo-brief.md`, with your own
    `ListAgents` name,
    and write it to
    `~/.local/share/orchestrator/<scope>/prompts/<task id>.md`.
-3. `scripts/child <scope> start ~/code/<repo> <task id> <prompt file>`. It
-   makes the worktree `~/code/<repo>-worktrees/<task id>` on branch
-   `<task id>` off `origin/main`, and starts the child there. When
+3. `scripts/child <scope> start ~/code/<repo>... <task id> <prompt file>`,
+   with one `~/code/<repo>` per task repo, in the order `task next` gives
+   them. It makes the worktree `~/code/<repo>-worktrees/<task id>` on branch
+   `<task id>` off `origin/main` in each repo, and starts the child in the
+   first. It passes the others to the child with `--add-dir`. When
    `~/code/<repo>` is a symlink, the worktree goes beside its real path. It
    refuses with `wait` when two children already run in any scope, or when
    `scripts/admit` finds too little memory; leave the task queued and try later.
@@ -118,8 +123,9 @@ Start one for a task:
 
 Then:
 
-- Resume: `scripts/child <scope> resume ~/code/<repo> <task id> <session id>`,
-  with the session id from `task session <task id>`.
+- Resume: `scripts/child <scope> resume ~/code/<repo>... <task id> <session id>`,
+  with the same repos in the same order as at start, and the session id from
+  `task session <task id>`.
   It refuses while the task's window still exists.
 - Link again: `scripts/child <scope> link <task id>`.
 - Close: `scripts/child <scope> stop <task id>`, only once the user says the
@@ -131,7 +137,7 @@ Then:
 Children get no enforced policy, so the brief carries the rules. Before you
 spawn, check that the task needs nothing past them:
 
-- Write only inside its own worktree of the target repo.
+- Write only inside its own worktrees of the task's repos.
 - No edits to `~/.claude`, any Claude settings file, or
   `~/.local/share/orchestrator`.
 - No new sessions. Subagents only.
