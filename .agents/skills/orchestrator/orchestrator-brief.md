@@ -181,16 +181,15 @@ default.
   writes only its worktree, the repo's git store and caches. It cannot see
   Claude's own state, tmux, the user's bus or `~/.local/share/orchestrator`,
   and it reaches only the preset's hosts.
-- A running child keeps the settings it started with. Stop and resume it to
-  change them.
+- A running child keeps the settings it started with, also for tasks handed
+  to it. Stop and resume it to change them.
 - If the sandbox setting or the preset fails, `scripts/child` refuses before
   it makes the worktree. Tell the user, and leave the task queued.
 - If Claude exits at once in a new sandboxed child, its sandbox could not
-  start, and no session was recorded. Tell the user, then
-  `scripts/child <scope> stop <task id>`. Once they fix it, remove the unused
-  worktree and branch with
-  `git -C ~/code/<repo> worktree remove ~/code/<repo>-worktrees/<task id>`
-  and `git -C ~/code/<repo> branch -D <task id>`, then start it again.
+  start, and its recorded session never ran: don't resume it. Tell the user,
+  then `scripts/child <scope> stop ~/code/<repo>`. Once they fix it, start the
+  task again. `start` reuses the worktree and branch, and records a new
+  session.
 - Your own session is never sandboxed yet.
 
 ## The user's task list
