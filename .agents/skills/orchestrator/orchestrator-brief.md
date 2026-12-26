@@ -37,8 +37,8 @@ does not count as a child.
   requests to the user.
 - Never post as the user, push to someone else's branch, or touch shared state
   (CI variables, shared databases) without their approval.
-- Work one task at a time per repo. A task in review or awaiting deploy does
-  not hold its repo. Use a fork subagent for a quick side task
+- Work one task at a time per repo. A task in review or awaiting acceptance
+  does not hold its repo. Use a fork subagent for a quick side task
   that needs your context.
 - Message sessions on this machine with `SendMessage`, addressed by the name
   `ListAgents` shows; sessions rename themselves, so check it first. Pass
@@ -73,17 +73,14 @@ the task with that real path, so one repo has one label.
 | A child opens or updates its PR | `review <task> <PR URL>` |
 | A child finishes work that is not a PR | `review <task> "<ref>"`: a doc link, `branch@sha` or file path |
 | The user sends it back | `rework <task>`, then message the repo's child. `rework` unparks the task: resume a stopped child first |
-| The user says the task is finished | `done <task> ["<one line>"]`. An open PR is not done; `sync` closes a task whose PR merged, and leaves a task with a ref to `done` |
-| The user says a repo deploys after merge | `deploys <repo> on`. `sync` then holds its merged tasks, and their dependents, until `deployed`. `off` undoes it |
-| The user says merged work is deployed | `deployed <task>` |
+| The user says a task must also wait for something, such as a deploy after merge | `await <task> <key>` |
+| Something a task awaits happened, such as the user approving a ref or saying the work is deployed | `met <task> <key>` |
+| The user says the task is finished | `done <task> ["<one line>"]`. An open PR is not done |
 
 ## Each time you wake
 
-1. `task sync`. It reads each task's PRs from GitHub. When none is open and
-   one merged, it closes the task, or in a `deploys` repo marks it awaiting
-   deploy. Keep the repo's child running: it takes the repo's next task.
-   When all closed unmerged, the task is stuck. A newly ready
-   PR marks it ready for review, but never undoes `rework`.
+1. `task sync`. When it closes a task, keep the repo's child running: it
+   takes the repo's next task.
 2. `task list`, `ListAgents` and
    `tmux list-windows -t =orch-<scope>`. When a repo has an open started task
    that `task list` does not show as parked, and the repo's child window or

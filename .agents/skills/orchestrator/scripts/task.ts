@@ -9,9 +9,19 @@ export const labels = {
   user: "needs-user",
   todo: "todo",
   review: "review",
-  deploy: "deploy",
   parked: "parked",
 } as const;
+
+export const acceptKeys = {
+  allPrsMerged: "no PR is open, and one merged",
+  deployed: "its merged work is deployed",
+  reviewed: "the user approved its ref",
+} as const;
+const prKey = /^pr([1-9][0-9]*)$/;
+const keyHelp = `${Object.keys(acceptKeys).join(", ")} or pr<number>`;
+export const isAcceptKey = (key: string) =>
+  Object.hasOwn(acceptKeys, key) || prKey.test(key);
+const isPrKey = (key: string) => key === "allPrsMerged" || prKey.test(key);
 
 const strings = z.array(z.string()).catch([]);
 const text = z.string().optional().catch(undefined);
@@ -29,6 +39,7 @@ export const metaSchema = z.looseObject({
   refs: strings,
   merged: strings,
   synced_review: text,
+  acceptWhen: z.record(z.string(), z.literal(true)).optional().catch(undefined),
 });
 export type Meta = z.output<typeof metaSchema>;
 
@@ -61,7 +72,7 @@ const sections = [
   ["blocked", "Blocked"],
   ["progress", "In progress"],
   ["review", "Ready for review"],
-  ["deploy", "Awaiting deploy"],
+  ["accept", "Awaiting acceptance"],
   ["backlog", "Backlog"],
 ] as const;
 
@@ -78,6 +89,27 @@ export function repoOf(task: Task): string | null {
 const isActive = (task: Task) =>
   ["in_progress", "hooked", "blocked"].includes(task.status);
 
+export function pending(task: Task): string[] | null {
+  const { acceptWhen, prs, refs } = task.metadata;
+  if (acceptWhen !== undefined) return Object.keys(acceptWhen);
+  const keys = [
+    ...(prs.length > 0 ? ["allPrsMerged"] : []),
+    ...(refs.length > 0 ? ["reviewed"] : []),
+  ];
+  return keys.length > 0 ? keys : null;
+}
+
+const awaitsAcceptance = (task: Task) => {
+  const keys = pending(task) ?? [];
+  const { prs, refs } = task.metadata;
+  return (
+    task.status !== "closed" &&
+    keys.length > 0 &&
+    !keys.some((k) => isPrKey(k) || k === "reviewed") &&
+    prs.length + refs.length > 0
+  );
+};
+
 export const blockersOf = (blocked: Blocked[]) =>
   new Map(blocked.map((b) => [b.id, b.blocked_by]));
 
@@ -88,9 +120,8 @@ export function category(
   if (task.status === "deferred") return "backlog";
   if (hasLabel(task, labels.user)) return "user";
   if (task.status === "blocked") return "blocked";
-  if (hasLabel(task, labels.deploy) && task.status !== "closed")
-    return "deploy";
   if (hasLabel(task, labels.review)) return "review";
+  if (awaitsAcceptance(task)) return "accept";
   if (hasLabel(task, labels.todo)) return "todo";
   if ((blockers.get(task.id) ?? []).length > 0) return "blocked";
   if (isActive(task) || task.status === "open") return "progress";
@@ -103,10 +134,15 @@ const visible = (all: Task[]) => all.filter((t) => t.status !== "pinned");
 export function next(all: Task[], blocked: Blocked[]): string[] {
   const blockers = blockersOf(blocked);
   const tasks = visible(all);
-  const holds = [labels.user, labels.deploy, labels.review];
+  const holds = [labels.user, labels.review];
   const busy = new Set(
     tasks
-      .filter((t) => isActive(t) && !holds.some((l) => hasLabel(t, l)))
+      .filter(
+        (t) =>
+          isActive(t) &&
+          !holds.some((l) => hasLabel(t, l)) &&
+          !awaitsAcceptance(t)
+      )
       .map(repoOf)
   );
   const ready = tasks.filter(
@@ -153,6 +189,7 @@ export function list(
     const blocks = tasks.filter((o) =>
       (blockers.get(o.id) ?? []).includes(t.id)
     );
+    const awaits = (pending(t) ?? []).filter((k) => k !== "allPrsMerged");
     return [
       `- \`${t.id}\` ${t.title}`,
       ...(repo === null ? [] : [link(repo, repos[repo])]),
@@ -162,6 +199,7 @@ export function list(
       ...refs.map((r) =>
         r.startsWith("https://") ? link("ref", r) : `\`${r}\``
       ),
+      ...(awaits.length > 0 ? [`awaits ${awaits.join(" ")}`] : []),
       ...(stuck === undefined ? [] : [`stuck: ${stuck}`]),
       ...(t.status === "deferred" && t.defer_until
         ? [`until ${t.defer_until.slice(0, 10)}`]
@@ -198,8 +236,7 @@ const githubPr =
 
 export type SyncAction =
   | { kind: "none" }
-  | { kind: "await-deploy"; merged: string[] }
-  | { kind: "close"; merged: string[] }
+  | { kind: "await"; merged: string[]; review: boolean }
   | { kind: "stuck"; closed: string[] }
   | { kind: "open"; unstick: boolean; ready: string | null };
 
@@ -211,13 +248,20 @@ export const syncedPrs = (task: Task) =>
 export const stuckReason = (closed: string[]) =>
   `PR closed without merging: ${closed.join(" ")}`;
 
-export function decideSync(
-  task: Task,
-  prs: PrState[],
-  deploys: boolean
-): SyncAction {
+const isMerged = (pr: PrState) => pr.merged_at !== null;
+
+export function metBy(task: Task, prs: PrState[]): string[] {
+  const merged = new Set(prs.filter(isMerged).map((pr) => pr.number));
+  const settled = merged.size > 0 && prs.every((pr) => pr.state === "closed");
+  return (pending(task) ?? []).filter((key) => {
+    if (key === "allPrsMerged") return settled;
+    const n = prKey.exec(key)?.[1];
+    return n !== undefined && merged.has(Number(n));
+  });
+}
+
+export function decideSync(task: Task, prs: PrState[]): SyncAction {
   const meta = task.metadata;
-  const isMerged = (pr: PrState) => pr.merged_at !== null;
   const merged = prs.filter(isMerged).map((pr) => `#${pr.number}`);
   const closed = prs
     .filter((pr) => pr.state === "closed" && !isMerged(pr))
@@ -230,15 +274,17 @@ export function decideSync(
     meta.stuck === stuckReason(meta.closed);
   if (live.length === 0) {
     if (meta.refs.length > 0) return { kind: "none" };
-    if (merged.length > 0) {
-      if (!deploys) return { kind: "close", merged };
-      return hasLabel(task, labels.deploy)
+    const keys = pending(task) ?? [];
+    const lost = closed.filter((n) => keys.includes(`pr${n.slice(1)}`));
+    if (merged.length > 0 && lost.length === 0) {
+      return meta.merged.join(" ") === merged.join(" ")
         ? { kind: "none" }
-        : { kind: "await-deploy", merged };
+        : { kind: "await", merged, review: keys.includes("reviewed") };
     }
-    return meta.closed.join(" ") === closed.join(" ")
+    const unmerged = merged.length > 0 ? lost : closed;
+    return meta.closed.join(" ") === unmerged.join(" ")
       ? { kind: "none" }
-      : { kind: "stuck", closed };
+      : { kind: "stuck", closed: unmerged };
   }
   const review =
     ready !== null &&
@@ -386,24 +432,57 @@ async function fetchPr(url: string): Promise<PrState | string> {
   }
 }
 
-function apply(store: Store, id: string, action: SyncAction): void {
+const asCriteria = (keys: string[]) =>
+  Object.fromEntries(keys.map((k) => [k, true as const]));
+
+export function acceptReason(merged: string[], met: string[]): string {
+  const parts = [
+    ...(merged.length > 0 ? [`Merged as ${merged.join(" ")}`] : []),
+    ...met.filter((k) => !isPrKey(k)),
+  ];
+  return parts.length > 0 ? parts.join(", ") : "Accepted";
+}
+
+function meet(
+  store: Store,
+  task: Task,
+  met: string[],
+  merged = task.metadata.merged
+): Task | null {
+  const rest = (pending(task) ?? []).filter((k) => !met.includes(k));
+  const acceptWhen = asCriteria(rest);
+  store.update(task.id, {
+    remove: met.includes("reviewed") ? [labels.review] : [],
+    set: { acceptWhen },
+  });
+  if (rest.length > 0) {
+    return { ...task, metadata: { ...task.metadata, acceptWhen } };
+  }
+  const reason = acceptReason(merged, met);
+  store.bd("close", task.id, "--force", "-r", reason);
+  const said = reason[0]!.toLowerCase() + reason.slice(1);
+  console.log(`${task.id}: done, ${said}`);
+  return null;
+}
+
+function addCriteria(store: Store, task: Task, keys: string[]): void {
+  const acceptWhen = asCriteria(uniq([...(pending(task) ?? []), ...keys]));
+  store.update(task.id, { set: { acceptWhen } });
+}
+
+function apply(store: Store, task: Task, action: SyncAction): void {
+  const id = task.id;
   switch (action.kind) {
-    case "await-deploy": {
+    case "await": {
       const merged = action.merged.join(" ");
       store.update(id, {
         status: "in_progress",
-        add: [labels.deploy],
-        remove: [labels.review],
+        remove: action.review ? [] : [labels.review],
         unset: ["stuck", "closed"],
         set: { merged: action.merged },
       });
-      console.log(`${id}: merged as ${merged}, awaits deploy`);
-      return;
-    }
-    case "close": {
-      const merged = action.merged.join(" ");
-      store.bd("close", id, "--force", "-r", `Merged as ${merged}`);
-      console.log(`${id}: done, merged as ${merged}`);
+      const keys = (pending(task) ?? []).join(" ");
+      console.log(`${id}: merged as ${merged}, awaits ${keys}`);
       return;
     }
     case "stuck": {
@@ -445,14 +524,19 @@ async function sync(store: Store): Promise<boolean> {
   if (token("PERSONAL_ACCESS_TOKEN") === "")
     fail("PERSONAL_ACCESS_TOKEN is empty, or zsh -ic could not read it");
   store.wake();
-  const kv = store.json(z.record(z.string(), z.unknown()), "kv", "list");
-  const deploys = (task: Task) => `deploys:${repoOf(task)}` in kv;
   let ok = true;
   for (const task of store.all()) {
     if (task.status === "deferred" || syncedPrs(task).length === 0) continue;
     const prs = await readPrs(task);
-    if (prs === null) ok = false;
-    else apply(store, task.id, decideSync(task, prs, deploys(task)));
+    if (prs === null) {
+      ok = false;
+      continue;
+    }
+    const met = metBy(task, prs);
+    const merged = prs.filter(isMerged).map((pr) => `#${pr.number}`);
+    const done = met.length > 0 || pending(task)?.length === 0;
+    const left = done ? meet(store, task, met, merged) : task;
+    if (left !== null) apply(store, left, decideSync(left, prs));
   }
   return ok;
 }
@@ -461,12 +545,13 @@ function review(store: Store, id: string, target: string): void {
   if (!/\S/.test(target) || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(target)) {
     fail("a ref is one line of text");
   }
-  const { prs, refs } = store.show(id).metadata;
+  const task = store.show(id);
+  const { prs, refs } = task.metadata;
   const pr = githubPr.exec(target)?.[0];
+  addCriteria(store, task, [pr ? "allPrsMerged" : "reviewed"]);
   store.update(id, {
     status: "in_progress",
     add: [labels.review],
-    remove: [labels.deploy],
     unset: ["stuck"],
     set: pr
       ? { prs: [...prs.filter((u) => u !== pr), pr], synced_review: pr }
@@ -579,33 +664,35 @@ export function program(scope: string): Command {
     (id, ref) => review(store, id, ref)
   );
   command("rework <id>", "the user sent it back to the child", (id) =>
-    store.update(id, { remove: [labels.review, labels.deploy, labels.parked] })
+    store.update(id, { remove: [labels.review, labels.parked] })
   );
   command("done <id> [reason]", "close it", (id, reason) =>
     store.bd("close", id, "--force", ...flags("-r", [reason]))
   );
   command(
-    "deploys <repo> <state>",
-    "on or off: the repo's merged tasks wait for deployed",
-    (repo, state) => {
-      if (state !== "on" && state !== "off") {
-        fail(`deploys takes on or off, not ${state}`);
-      }
-      const key = `deploys:${repoLabel(repo)}`;
-      if (state === "on") store.bd("kv", "set", key, "1");
-      else store.bd("kv", "clear", key);
+    "await <id> <key>",
+    `it closes only once <key> is met too: ${keyHelp}`,
+    (id, key) => {
+      if (!isAcceptKey(key)) fail(`unknown key ${key}: use ${keyHelp}`);
+      addCriteria(store, store.show(id), [key]);
     }
   );
-  command("deployed <id>", "its merged work is deployed: close it", (id) => {
-    const task = store.show(id);
-    if (!hasLabel(task, labels.deploy)) {
-      fail(
-        `${id} does not await a deploy: run task sync, or close it with task done`
-      );
+  command(
+    "met <id> <key>",
+    "<key> is met: close it once nothing else is pending",
+    (id, key) => {
+      const task = store.show(id);
+      const keys = pending(task) ?? [];
+      if (!keys.includes(key)) {
+        const left = keys.join(" ") || "nothing";
+        fail(`${id} does not await ${key}: it awaits ${left}`);
+      }
+      const left = meet(store, task, [key]);
+      if (left !== null) {
+        console.log(`${id}: awaits ${pending(left)!.join(" ")}`);
+      }
     }
-    const merged = task.metadata.merged.join(" ");
-    store.bd("close", id, "--force", "-r", `Merged as ${merged}, deployed`);
-  });
+  );
   command("list", "the task list, as markdown", () => {
     const repos = repoUrls(store.all());
     store.wake();
