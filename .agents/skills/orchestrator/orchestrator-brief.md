@@ -177,7 +177,7 @@ default.
   child gets its own Claude config under
   `~/.local/share/claude-children/<scope>/`, so it starts logged out: the
   user logs in once per repo with `/login` in its window.
-- A child's session keeps the sandbox mode it started in, also for tasks
+- A child's session keeps the sandbox setting it started with, also for tasks
   handed to it.
 - If `scripts/child` refuses over the sandbox, tell the user and leave the
   task queued.

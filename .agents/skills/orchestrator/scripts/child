@@ -196,6 +196,10 @@ has_branch() {
 
 live() {
   local file pid
+  if [ -n "$2" ]; then
+    pgrep -u "$(id -u)" -f -- "--setenv CLAUDE_CONFIG_DIR $2( |\$)" >/dev/null
+    return
+  fi
   for file in "$HOME"/.claude/sessions/*.json; do
     [ -f "$file" ] || continue
     pid=$(basename "$file" .json)
@@ -233,7 +237,7 @@ sandbox() {
 
 launch() {
   local mode="$1" run="$2" id="$3" prompt="${4:-}" jail="${5:-}"
-  [ -z "$jail" ] || rm -f "$jail"/sessions/*.json
+  [ -z "$jail" ] || rm -rf "$jail/sessions"
   tmux has-session -t "=$tmux_session" 2>/dev/null || tmux new-session -d -s "$tmux_session" 9>&-
   tmux new-window -d -t "$tmux_session:" -n "$name" -c "$run" \
     -e "CHILD_MODE=$mode" -e "CHILD_NAME=$label" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
@@ -305,13 +309,15 @@ resume() {
   [[ "$id" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $id" >&2; exit 1; }
   admit
   absent
-  ! live "$id" || { echo "session $id is still running in another window: stop that window first" >&2; exit 1; }
-  if [ "$name" != "$orchestrator" ]; then
+  jail=$(sandbox)
+  ! live "$id" "$jail" || { echo "session $id is still running in another window: stop that window first" >&2; exit 1; }
+  if [ -n "$jail" ]; then
+    run=$(worktree)
+  elif [ "$name" != "$orchestrator" ]; then
     from=$(session_dir "$id")
     if [ -n "$from" ] && of_repo "$from"; then run=$from; else run=$(worktree); fi
-    [ -d "$run" ] || { echo "no worktree $run" >&2; exit 1; }
   fi
-  jail=$(sandbox)
+  [ -d "$run" ] || { echo "no worktree $run" >&2; exit 1; }
   if [ -n "$jail" ] && has_transcript "$HOME/.claude/projects" "$id"; then
     echo "session $id ran outside the sandbox: clear the sandbox setting to resume it" >&2
     exit 1

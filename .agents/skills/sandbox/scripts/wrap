@@ -8,6 +8,8 @@ usage() {
 
 bwrap=$(command -v bwrap || echo "$HOME/.nix-profile/bin/bwrap")
 [ -x "$bwrap" ] || { echo "no bwrap: install bubblewrap" >&2; exit 1; }
+[ "$(cat /proc/sys/dev/tty/legacy_tiocsti 2>/dev/null)" = 0 ] \
+  || { echo "TIOCSTI is on, so a wrapped command could type into its terminal: set sysctl dev.tty.legacy_tiocsti=0" >&2; exit 1; }
 uid=$(id -u)
 args=(
   --ro-bind / /
@@ -67,8 +69,9 @@ child() {
 
   bind --bind "$worktree"
   bind --bind "$common"
+  mkdir -p "$common/hooks" "$common/info"
   for name in config hooks info worktrees; do
-    [ -e "$common/$name" ] && bind --ro-bind "$common/$name"
+    bind --ro-bind "$common/$name"
   done
   bind --bind "$gitdir"
 
