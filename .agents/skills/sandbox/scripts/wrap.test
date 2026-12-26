@@ -3,7 +3,7 @@ set -euo pipefail
 
 wrap=${WRAP:-$(cd "$(dirname "$0")" && pwd)/wrap}
 root=$(mktemp -d "${WRAP_TEST_DIR:-$(cd "$(dirname "$0")" && pwd)}/.wrap-test.XXXXXX")
-trap '[ -z "${server:-}" ] || kill "$server"; chmod -R u+w "$root"; rm -rf -- "$root"' EXIT
+trap 'kill ${server:+"$server"} ${listener:+"$listener"} 2>/dev/null || true; chmod -R u+w "$root"; rm -rf -- "$root"' EXIT
 failures=0
 
 check() {
@@ -56,7 +56,8 @@ echo "other_cache=$(t "test -e $HOME/.cache/claude-children/s/other/f")"
 echo "pat=$PERSONAL_ACCESS_TOKEN gh=$GH_TOKEN github=${GITHUB_TOKEN:-} fn=$(env | grep -c '^BASH_FUNC' || true)"
 EOF
 )
-linked=$({ find /etc -maxdepth 3 -type l -exec readlink -f {} \; 2>/dev/null || true; } | while read -r f; do
+proxies=$(find "${XDG_RUNTIME_DIR:-/tmp}" -maxdepth 1 -name 'sandbox-proxy.*' 2>/dev/null | sort)
+linked=$({ find /etc -maxdepth 3 -type l -exec readlink -f {} + 2>/dev/null || true; } | while read -r f; do
   [[ "$f" != /run/* ]] || [ ! -f "$f" ] || echo "$f"
 done | sort -u | tr '\n' ' ')
 out=$(export -f check; PERSONAL_ACCESS_TOKEN=P1 GITHUB_TOKEN=G1 jail /bin/sh -c "$probe")
@@ -136,6 +137,7 @@ done
 abstract=$(cat <<'EOF'
 import socket, sys
 s = socket.socket(socket.AF_UNIX)
+s.settimeout(5)
 try:
     s.connect(b"\0" + sys.argv[1].encode())
     print("reached")
@@ -146,18 +148,19 @@ EOF
 python3 -c 'import socket, sys, time
 s = socket.socket(socket.AF_UNIX)
 s.bind(b"\0" + sys.argv[1].encode())
-s.listen(1)
-time.sleep(30)' "wrap-test-$$" &
+s.listen(16)
+open(sys.argv[2], "w").write("ready")
+time.sleep(60)' "wrap-test-$$" "$root/abstract" &
 listener=$!
-sleep 0.5
+for _ in $(seq 50); do [ ! -s "$root/abstract" ] || break; sleep 0.1; done
 check "host abstract socket reachable outside" "$(python3 -c "$abstract" "wrap-test-$$")" reached
 check "host abstract socket hidden inside" "$(jail python3 -c "$abstract" "wrap-test-$$")" refused
 check "* shares abstract sockets too" "$(SANDBOX_HOSTS='*' jail python3 -c "$abstract" "wrap-test-$$")" reached
-kill "$listener"
+kill "$listener" 2>/dev/null || true
 check "* shares the host network" "$(SANDBOX_HOSTS='*' jail curl -s -m 5 "http://127.0.0.1:$port/page")" served
 check "* among hosts refuses to start" "$(SANDBOX_HOSTS='github.com *' jail /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused
 check "a bad host refuses to start" "$(SANDBOX_HOSTS='a:b' jail /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused
-check "the proxy leaves nothing behind" "$(find "${XDG_RUNTIME_DIR:-/tmp}" -maxdepth 1 -name 'sandbox-proxy.*' 2>/dev/null | wc -l)" 0
+check "the proxy leaves nothing behind" "$(find "${XDG_RUNTIME_DIR:-/tmp}" -maxdepth 1 -name 'sandbox-proxy.*' 2>/dev/null | sort)" "$proxies"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"

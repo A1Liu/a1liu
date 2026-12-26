@@ -38,8 +38,9 @@ usage. Inside:
   init files, `~/.ssh` and other repos are out of sight. `/run` holds only an
   empty, private `/run/user/<uid>`, plus, read-only, `/run/current-system`
   and the files that `/etc` links into `/run`, such as `resolv.conf` under
-  systemd-resolved. `/tmp` is empty and private too, so no host socket
-  there, such as tmux, the system bus, journald or Kerberos, is reachable.
+  systemd-resolved. `/tmp` is empty and private too, so no host socket in
+  `/run` or `/tmp`, such as tmux, the system bus, journald, Docker or
+  Kerberos, is reachable.
 - Environment: only a fixed list of variables passes in, such as `PATH`,
   `HOME`, the terminal, locale and nix ones, and one credential,
   `PERSONAL_ACCESS_TOKEN`. `GH_TOKEN` is set to it, so `gh` and the user's
@@ -58,9 +59,9 @@ usage. Inside:
   login and Remote Control (`anthropic.com`, `claude.ai`, `claude.com`),
   GitHub and the npm registry, which bun uses too, and leaves out telemetry
   hosts. `SANDBOX_HOSTS='*'` shares the host network instead, abstract Unix
-  sockets included. The list limits
-  where data can go, not what: with `PERSONAL_ACCESS_TOKEN`, a child can
-  still push to or create anything that token allows on GitHub.
+  sockets included. The list limits where data can go, not what: with
+  `PERSONAL_ACCESS_TOKEN`, a child can still push to or create anything that
+  token allows on GitHub.
 
 ## Not here yet
 

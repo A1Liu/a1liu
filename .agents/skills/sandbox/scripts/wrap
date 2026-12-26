@@ -113,11 +113,10 @@ child() {
   hide "$HOME"
   hide /run
   args+=(--perms 0700 --dir "/run/user/$uid")
-  keep /run/current-system
-  while IFS= read -r path; do
-    target=$(readlink -f "$path") || continue
+  [ ! -L /run/current-system ] || args+=(--symlink "$(readlink /run/current-system)" /run/current-system)
+  while IFS= read -r target; do
     [[ "$target" != /run/* ]] || [ ! -f "$target" ] || bind --ro-bind "$target"
-  done < <(find /etc -maxdepth 3 -type l 2>/dev/null)
+  done < <(find /etc -maxdepth 3 -type l -exec readlink -f {} + 2>/dev/null | sort -u)
   kept=(.nix-profile .local/state/nix/profiles .config/nix .gitconfig .gitconfig.local .gitignore_global)
   for path in "${kept[@]}"; do
     keep "$HOME/$path"
