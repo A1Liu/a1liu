@@ -46,3 +46,9 @@ Send the task to the orchestrator with `SendMessage`. Its name starts as
 
 Stop an orchestrator with `scripts/child <scope> stop orchestrator`, only when
 the user asks.
+
+## Edit this skill
+
+In this file, [orchestrator-brief.md](orchestrator-brief.md) and
+[repo-brief.md](repo-brief.md), name the script to run, when to run it, and
+what to do next. Do not restate what its usage, output or errors already say.
