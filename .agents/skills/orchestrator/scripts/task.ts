@@ -493,7 +493,8 @@ async function sync(store: Store): Promise<boolean> {
   store.wake();
   let ok = true;
   for (const task of store.all()) {
-    if (task.status === "deferred" || syncedPrs(task).length === 0) continue;
+    const waits = task.status === "deferred" || hasLabel(task, labels.todo);
+    if (waits || syncedPrs(task).length === 0) continue;
     const prs = await readPrs(task);
     if (prs === null) {
       ok = false;
@@ -578,7 +579,7 @@ export function program(scope: string): Command {
       status: isActive(task) ? "open" : undefined,
       add: [labels.todo],
       remove: [labels.user],
-      unset: task.metadata.stuck === undefined ? [] : ["stuck"],
+      unset: ["stuck", "closed"],
     });
   });
   command("after <id> <blocker>", "wait until the blocker closes", (id, by) =>

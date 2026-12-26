@@ -571,6 +571,11 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
     const pr = (n: number) => `https://github.com/nycdsa/foo/pull/${n}`;
     const one = cli("todo", "foo", "One").out.trim();
     const two = cli("todo", "foo", "Two").out.trim();
+    const held = cli("todo", "foo", "Held").out.trim();
+    cli("go", one);
+    cli("go", two);
+    cli("review", held, pr(4));
+    cli("hold", held);
     cli("review", one, pr(1));
     cli("review", one, pr(2));
     cli("review", two, pr(3));
@@ -590,6 +595,7 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
     );
     cli("done", one);
     cli("done", two);
+    cli("done", held);
   }, 60_000);
 
   test("next skips a repo whose path is not a directory", () => {
@@ -618,6 +624,7 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
     const pr = "https://github.com/o/foo/pull/9";
     cli("review", id, pr);
     cli("stuck", id, "waits on a key");
+    bd("update", id, "--metadata", '{"closed":["#9"]}');
     expect(cli("hold", id).code).toBe(0);
     const shown = JSON.parse(bd("show", id, "--json"))[0];
     expect(shown.status).toBe("open");
@@ -629,6 +636,7 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
       session_id: "1234",
     });
     expect(shown.metadata.stuck).toBeUndefined();
+    expect(shown.metadata.closed).toBeUndefined();
     expect(cli("list").out).toMatch(/## Todo\n\n(- .*\n)*- `[^`]+` Hold it/);
     cli("go", id);
     expect(cli("list").out).toMatch(/## In progress\n\n(- .*\n)*- `[^`]+` Hold it, .*, queued\n/);

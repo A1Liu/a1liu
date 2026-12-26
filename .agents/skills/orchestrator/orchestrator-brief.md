@@ -86,8 +86,8 @@ the task with that real path, so one repo has one label.
 1. `task sync`. When it closes a task, keep the repo's child running: it
    takes the repo's next task.
 2. `task list`, `ListAgents` and
-   `tmux list-windows -t =orch-<scope>`. When a repo has an open started task
-   that `task list` does not show as parked, and the repo's child window or
+   `tmux list-windows -t =orch-<scope>`. When a repo has a started task that
+   `task list` shows in progress and not parked, and the repo's child window or
    session is gone, resume it with `scripts/child <scope> resume ~/code/<repo>`.
    If that fails, run `task stuck` on that task with the reason.
 3. `list_triggers` with `include_completed: true`. When you create a
