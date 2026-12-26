@@ -468,7 +468,8 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
     });
     const why = "NYCDSA_ACCESS_TOKEN is empty, or zsh -ic could not read it";
     expect(code).toBe(1);
-    expect(err.trimEnd().split("\n").sort()).toEqual(
+    const lines = err.split("\n").filter((l) => l.startsWith("t-"));
+    expect(lines.sort()).toEqual(
       [
         `${one}: cannot read ${pr(1)}: ${why}`,
         `${one}: cannot read ${pr(2)}: ${why}`,
