@@ -65,7 +65,7 @@ the task with that real path, so one repo has one label.
 | The user says to queue it, or asks for repo work with none of these words | `todo`, then `go` |
 | The user says to do it immediately | `todo`, then `go`, then `scripts/tasks <scope> update <task> -p 0` so `task next` offers it first |
 | The user gives the go | `go <task>` |
-| The user takes the go back | `hold <task>` |
+| The user takes the go back | `hold <task>`, then tell its child to stop work on it |
 | The user must act or decide | `user "<title>" [<task it unblocks>]`, one task per action |
 | One task must wait for another | `after <task> <blocker>` |
 | The user puts a task off | `backlog <task> ["<until>"]`. Tell its repo's child to set it aside. An until such as `+2w`, `next monday` or `2027-01-15` brings it back then. `sync` skips backlog tasks |
@@ -86,8 +86,8 @@ the task with that real path, so one repo has one label.
 1. `task sync`. When it closes a task, keep the repo's child running: it
    takes the repo's next task.
 2. `task list`, `ListAgents` and
-   `tmux list-windows -t =orch-<scope>`. When a repo has an open started task
-   that `task list` does not show as parked, and the repo's child window or
+   `tmux list-windows -t =orch-<scope>`. When a repo has a started task that
+   `task list` shows in progress and not parked, and the repo's child window or
    session is gone, resume it with `scripts/child <scope> resume ~/code/<repo>`.
    If that fails, run `task stuck` on that task with the reason.
 3. `list_triggers` with `include_completed: true`. When you create a
