@@ -16,25 +16,24 @@ scope=$1 id=$2 orchestrator=$3
 [[ "$orchestrator" =~ ^[^[:cntrl:]]+$ ]] || { echo "bad orchestrator name: $orchestrator" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 
-task=$("$here/tasks" "$scope" show "$id" --json 2>/dev/null | jq -c 'if type == "array" then .[0] // empty else empty end') || task=""
+task=$("$here/tasks" "$scope" show "$id" --json | jq -c 'if type == "array" then .[0] // empty else empty end')
 [ -n "$task" ] || { echo "no task $id" >&2; exit 1; }
-title=$(jq -r '.title' <<<"$task")
 repo=$(jq -r '[.labels[]? | select(startswith("repo:"))][0] // "" | ltrimstr("repo:")' <<<"$task")
 [ -n "$repo" ] || { echo "task $id has no repo" >&2; exit 1; }
-
 details=$(cat)
 [[ "$details" =~ [^[:space:]] ]] || { echo "no details on stdin: say what done looks like" >&2; exit 1; }
-extra=$("$here/tasks" "$scope" kv list --json \
-  | jq -r 'to_entries | map(select(.key | startswith("brief-extra:"))) | sort_by(.key)[] | "- \(.value)"')
+kv=$("$here/tasks" "$scope" kv list --json)
 
-brief=$(<"$here/../repo-brief.md")
-brief=${brief//"<repo>"/"$repo"}
-brief=${brief//"<task id>"/"$id"}
-brief=${brief//"<orchestrator name>"/"$orchestrator"}
-brief=${brief//"<title>"/"$title"}
-brief=${brief//"<what done looks like, links, constraints>"/"$details"}
+brief=$(jq -rn --rawfile template "$here/../repo-brief.md" --argjson task "$task" --argjson kv "$kv" \
+  --arg repo "$repo" --arg id "$id" --arg orchestrator "$orchestrator" --arg details "$details" '
+  {"repo": $repo, "task id": $id, "orchestrator name": $orchestrator, "title": $task.title,
+     "what done looks like, links, constraints": $details} as $values
+  | ($template | rtrimstr("\n")
+      | gsub("<(?<k>repo|task id|orchestrator name|title|what done looks like, links, constraints)>"; $values[.k])),
+    ($kv | to_entries | map(select(.key | startswith("brief-extra:"))) | sort_by(.key)[]
+      | "- \(.value | tostring | gsub("\n"; "\n  "))")') \
 
 prompt="$HOME/.local/share/orchestrator/$scope/prompts/$id.md"
 mkdir -p "$(dirname "$prompt")"
-printf '%s\n' "$brief" ${extra:+"$extra"} > "$prompt"
+printf '%s\n' "$brief" > "$prompt"
 echo "$prompt"

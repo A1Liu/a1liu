@@ -55,13 +55,39 @@ describe.skipIf(!Bun.which("bd"))("the brief command", () => {
     expect(brief).toContain("`SendMessage` to `Orch`");
   }, 60_000);
 
-  test("refuses a missing task or empty details", () => {
-    expect(run("brief", ["b-none", "Orch"], "x")).toMatchObject({
+  test("fills each placeholder once, and indents extra lines", () => {
+    const id = run("task", ["todo", "foo", "T <orchestrator name>"]).out;
+    run("tasks", ["kv", "set", "brief-extra:c", "Two\nlines."]);
+    const made = run("brief", [id, "O <title> &"], "D <task id>");
+    expect(made.code).toBe(0);
+    const brief = readFileSync(made.out, "utf8");
+    expect(brief).toContain(
+      "`O <title> &` started you. The user can also message you directly.\n\n" +
+        `Task \`${id}\`: T <orchestrator name>\n\nD <task id>\n`
+    );
+    expect(brief).toEndWith("- Second.\n- Two\n  lines.\n");
+  }, 60_000);
+
+  test("refuses a missing task, a task without a repo, or empty details", () => {
+    expect(run("brief", ["b-none", "Orch"], "x").code).toBe(1);
+    const bare = run("tasks", ["q", "--", "Bare"]).out;
+    expect(run("brief", [bare, "Orch"], "x")).toMatchObject({
       code: 1,
-      err: "no task b-none\n",
+      err: `task ${bare} has no repo\n`,
     });
     const id = run("task", ["todo", "foo", "Empty"]).out;
     expect(run("brief", [id, "Orch"], " \n").code).toBe(1);
     expect(run("brief", [id]).code).toBe(2);
   }, 60_000);
+
+  test("reports a bad scope as such", () => {
+    const p = Bun.spawnSync({
+      cmd: [join(import.meta.dir, "brief"), "nope", "b-x", "Orch"],
+      env: { ...process.env, HOME: home },
+      stdin: Buffer.from("x"),
+      stderr: "pipe",
+    });
+    expect(p.exitCode).toBe(1);
+    expect(p.stderr.toString()).toStartWith("no scope nope");
+  });
 });
