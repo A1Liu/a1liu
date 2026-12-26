@@ -1,0 +1,40 @@
+name: Orchestrator scripts
+
+on:
+  pull_request:
+    paths:
+      - .agents/skills/orchestrator/**
+      - .github/workflows/orchestrator.yml
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: .agents/skills/orchestrator/scripts
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - uses: cachix/install-nix-action@v31
+
+      - name: Install bd
+        run: |
+          nix profile install --inputs-from "$GITHUB_WORKSPACE" nixpkgs#beads
+          git config --global user.name CI
+          git config --global user.email ci@example.invalid
+
+      - name: Install
+        run: bun install --prefer-offline --frozen-lockfile
+
+      - name: Typecheck
+        run: bun --prefer-offline run check
+
+      - name: Test
+        run: bun --prefer-offline test

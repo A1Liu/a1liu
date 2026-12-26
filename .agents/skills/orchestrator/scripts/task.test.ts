@@ -2,10 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import {
   type PrState,
   type SyncRow,
   type Task,
+  taskSchema,
   blockersOf,
   category,
   decideSync,
@@ -19,15 +21,18 @@ import {
   tsv,
 } from "./task.ts";
 
-const task = (id: string, fields: Partial<Task> = {}): Task => ({
-  id,
-  title: id.toUpperCase(),
-  status: "open",
-  priority: 2,
-  created_at: `2026-01-01T00:00:${id.slice(-2).padStart(2, "0")}Z`,
-  labels: [],
-  ...fields,
-});
+const task = (
+  id: string,
+  fields: Partial<z.input<typeof taskSchema>> = {}
+): Task =>
+  taskSchema.parse({
+    id,
+    title: id.toUpperCase(),
+    status: "open",
+    priority: 2,
+    created_at: `2026-01-01T00:00:${id.slice(-2).padStart(2, "0")}Z`,
+    ...fields,
+  });
 
 describe("category", () => {
   const none = blockersOf([]);

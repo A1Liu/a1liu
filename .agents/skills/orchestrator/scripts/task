@@ -1,1 +1,9 @@
-task.ts
+#!/usr/bin/env bash
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+if [ ! "$here/node_modules" -nt "$here/bun.lock" ]; then
+  bun install --cwd "$here" --production --frozen-lockfile --prefer-offline --silent >&2
+  touch "$here/node_modules"
+fi
+exec bun --prefer-offline "$here/task.ts" "$@"
