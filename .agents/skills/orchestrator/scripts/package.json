@@ -6,12 +6,15 @@
     "check": "tsc"
   },
   "dependencies": {
+    "@octokit/request": "^10.0.19",
     "commander": "^15.1.0",
     "es-toolkit": "^1.54.0",
+    "hosted-git-info": "^10.1.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/bun": "^1.4.3",
+    "@types/hosted-git-info": "^10.1.0",
     "typescript": "^5.9.3"
   }
 }

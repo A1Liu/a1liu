@@ -1,6 +1,8 @@
 import { statSync } from "node:fs";
+import { request } from "@octokit/request";
 import { Command, CommanderError } from "commander";
 import { sortBy, uniq } from "es-toolkit";
+import hostedGitInfo from "hosted-git-info";
 import { z } from "zod";
 
 export const labels = {
@@ -45,13 +47,13 @@ export type Task = z.output<typeof taskSchema>;
 const blockedSchema = z.object({ id: z.string(), blocked_by: nullableStrings });
 export type Blocked = z.output<typeof blockedSchema>;
 
-const prSchema = z.object({
-  state: z.string(),
-  merged_at: z.string().nullable(),
-  draft: z.boolean(),
-  number: z.number(),
-});
-export type PrState = z.output<typeof prSchema> & { url: string };
+export type PrState = {
+  url: string;
+  state: string;
+  merged_at: string | null;
+  draft?: boolean;
+  number: number;
+};
 
 const sections = [
   ["user", "User tasks"],
@@ -183,13 +185,8 @@ export function list(
   return [`## Summary\n\n${summary}\n`, ...body].join("\n");
 }
 
-export function httpsUrl(remote: string): string {
-  const url = remote
-    .replace(/^(ssh:\/\/)?git@([^:/]+)[:/]/, "https://$2/")
-    .replace(/^https:\/\/[^/@]*@/, "https://")
-    .replace(/\.git$/, "");
-  return url.startsWith("https://") ? url : "";
-}
+export const httpsUrl = (remote: string) =>
+  hostedGitInfo.fromUrl(remote)?.browse() ?? "";
 
 export const tokenVar = (url: string) =>
   url.toLowerCase().startsWith("https://github.com/nycdsa/")
@@ -197,14 +194,7 @@ export const tokenVar = (url: string) =>
     : "PERSONAL_ACCESS_TOKEN";
 
 const githubPr =
-  /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([0-9]+)$/;
-
-export function apiUrl(url: string): string | null {
-  const m = githubPr.exec(url);
-  return m
-    ? `https://api.github.com/repos/${m[1]}/${m[2]}/pulls/${m[3]}`
-    : null;
-}
+  /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([0-9]+)(?=[/?#]|$)/;
 
 export type SyncAction =
   | { kind: "none" }
@@ -257,13 +247,6 @@ export function decideSync(
     (task.status === "in_progress" || syncStuck);
   if (!syncStuck && !review) return { kind: "none" };
   return { kind: "open", unstick: syncStuck, ready: review ? ready : null };
-}
-
-export function httpError(status: number, tokenName: string): string {
-  if (status === 401) return `GitHub rejected ${tokenName} (HTTP 401)`;
-  if (status === 403 || status === 404)
-    return `${tokenName} cannot see the repo, or hit the rate limit (HTTP ${status})`;
-  return `HTTP ${status}`;
 }
 
 const scripts = import.meta.dir;
@@ -385,19 +368,21 @@ async function fetchPr(url: string): Promise<PrState | string> {
   const name = tokenVar(url);
   if (token(name) === "")
     return `${name} is empty, or zsh -ic could not read it`;
+  const [, owner, repo, number] = githubPr.exec(url)!;
   try {
-    const res = await fetch(apiUrl(url)!, {
-      headers: {
-        Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${token(name)}`,
-      },
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!res.ok) return httpError(res.status, name);
-    const pr = prSchema.safeParse(await res.json().catch(() => null));
-    return pr.success ? { ...pr.data, url } : "GitHub sent no PR state";
+    const { data } = await request(
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}",
+      {
+        owner,
+        repo,
+        pull_number: Number(number),
+        headers: { authorization: `Bearer ${token(name)}` },
+        request: { signal: AbortSignal.timeout(20_000) },
+      }
+    );
+    return { ...data, url };
   } catch (e) {
-    return `request failed: ${e instanceof Error ? e.message : String(e)}`;
+    return `with ${name}: ${e instanceof Error ? e.message : String(e)}`;
   }
 }
 
@@ -472,15 +457,12 @@ async function sync(store: Store): Promise<boolean> {
   return ok;
 }
 
-const prPrefix =
-  /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[0-9]+(?=[/?#]|$)/;
-
 function review(store: Store, id: string, target: string): void {
   if (!/\S/.test(target) || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(target)) {
     fail("a ref is one line of text");
   }
   const { prs, refs } = store.show(id).metadata;
-  const pr = prPrefix.exec(target)?.[0];
+  const pr = githubPr.exec(target)?.[0];
   store.update(id, {
     status: "in_progress",
     add: [labels.review],

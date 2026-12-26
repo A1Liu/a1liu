@@ -13,7 +13,6 @@ import {
   httpsUrl,
   list,
   next,
-  httpError,
   stuckReason,
   syncedPrs,
   tokenVar,
@@ -207,6 +206,7 @@ describe("httpsUrl", () => {
     ["git@github.com:o/r.git", "https://github.com/o/r"],
     ["ssh://git@github.com/o/r.git", "https://github.com/o/r"],
     ["https://user:secret@github.com/o/r.git", "https://github.com/o/r"],
+    ["git@gitlab.com:g/sub/r.git", "https://gitlab.com/g/sub/r"],
     ["/srv/git/r.git", ""],
   ])("%s", (remote, url) => expect(httpsUrl(remote)).toBe(url));
 });
@@ -346,14 +346,6 @@ describe("decideSync", () => {
   test("does nothing while only drafts are open", () => {
     expect(decideSync(t(), [pr(2, "open")], false)).toEqual({ kind: "none" });
   });
-});
-
-test("httpError names the likely cause", () => {
-  expect(httpError(401, "T")).toBe("GitHub rejected T (HTTP 401)");
-  expect(httpError(404, "T")).toBe(
-    "T cannot see the repo, or hit the rate limit (HTTP 404)"
-  );
-  expect(httpError(500, "T")).toBe("HTTP 500");
 });
 
 describe.skipIf(!Bun.which("bd"))("the task command", () => {
