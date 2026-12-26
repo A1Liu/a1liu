@@ -222,6 +222,7 @@ case "$command" in
     ;;
   backlog)
     need $# 1 2
+    [ $# -eq 2 ] || tasks update "$1" --defer "" >/dev/null
     tasks defer "$1" ${2:+--until "$2"} >/dev/null
     ;;
   unbacklog)

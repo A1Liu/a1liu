@@ -47,7 +47,7 @@ def list:
          + [repo // empty | link(.; $repos[.])]
          + [session] + [prs] + [review_ref_links]
          + [.metadata.stuck // empty | "stuck: \(.)"]
-         + [.defer_until // empty | "until \(.[:10])"]
+         + [select(.status == "deferred") | .defer_until // empty | "until \(.[:10])"]
          + [$blockers[.id] // [] | select(length > 0)
             | "blocked by " + (map($by_id[.] // { id: ., title: "closed" } | ref) | join(", "))]
          + [[$tasks[] | select($blockers[.id] // [] | index($t.id))] | select(length > 0)
