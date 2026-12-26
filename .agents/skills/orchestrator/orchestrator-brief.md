@@ -84,10 +84,6 @@ the task with that real path, so one repo has one label.
    deploy. Keep the repo's child running: it takes the repo's next task.
    When all closed unmerged, the task is stuck. A newly ready
    PR marks it ready for review, but never undoes `rework`.
-   When `sync` cannot read a task's PR, it names the PR and the cause, still
-   syncs the other tasks, and exits 1. Without `PERSONAL_ACCESS_TOKEN` it
-   exits 1 at once. Tell the user about a token that is not set or that
-   GitHub rejects.
 2. `task list`, `ListAgents` and
    `tmux list-windows -t =orch-<scope>`. When a repo has an open started task
    that `task list` does not show as parked, and the repo's child window or

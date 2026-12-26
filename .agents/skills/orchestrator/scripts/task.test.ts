@@ -466,18 +466,15 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
       PERSONAL_ACCESS_TOKEN: "unused",
       NYCDSA_ACCESS_TOKEN: "",
     });
+    const why = "NYCDSA_ACCESS_TOKEN is empty, or zsh -ic could not read it";
     expect(code).toBe(1);
-    for (const [id, n] of [
-      [one, 1],
-      [one, 2],
-      [two, 3],
-    ] as const) {
-      expect(err).toContain(
-        `${id}: cannot read ${pr(
-          n
-        )}: NYCDSA_ACCESS_TOKEN is empty, or zsh -ic could not read it\n`
-      );
-    }
+    expect(err.trimEnd().split("\n").sort()).toEqual(
+      [
+        `${one}: cannot read ${pr(1)}: ${why}`,
+        `${one}: cannot read ${pr(2)}: ${why}`,
+        `${two}: cannot read ${pr(3)}: ${why}`,
+      ].sort()
+    );
     cli("done", one);
     cli("done", two);
   }, 60_000);
