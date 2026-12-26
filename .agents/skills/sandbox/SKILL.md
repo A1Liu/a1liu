@@ -42,10 +42,12 @@ usage. Inside:
   `/run` or `/tmp`, such as tmux, the system bus, journald, Docker or
   Kerberos, is reachable.
 - Environment: only a fixed list of variables passes in, such as `PATH`,
-  `HOME`, the terminal, locale and nix ones, and one credential,
-  `PERSONAL_ACCESS_TOKEN`. `GH_TOKEN` is set to it, so `gh` and the user's
-  `gh` credential helper push with it. Other tokens in the user's
-  environment stay out.
+  `HOME`, the terminal, locale and nix ones, and one credential, as
+  `GH_TOKEN`: the value of the variable that `SANDBOX_TOKEN_VAR` names, which
+  must end in `_ACCESS_TOKEN`, `PERSONAL_ACCESS_TOKEN` by default. `gh` and the user's `gh` credential
+  helper push with it. `wrap` refuses to start when that variable is empty,
+  and passes no token when `SANDBOX_TOKEN_VAR` is set but empty. The variable
+  itself and other tokens in the user's environment stay out.
 - Nix runs installed tools, but cannot evaluate or build: its store and
   database are read-only.
 - It has its own process, IPC and user namespaces, so it cannot see or signal
@@ -59,9 +61,8 @@ usage. Inside:
   login and Remote Control (`anthropic.com`, `claude.ai`, `claude.com`),
   GitHub and the npm registry, which bun uses too, and leaves out telemetry
   hosts. `SANDBOX_HOSTS='*'` shares the host network instead, abstract Unix
-  sockets included. The list limits where data can go, not what: with
-  `PERSONAL_ACCESS_TOKEN`, a child can still push to or create anything that
-  token allows on GitHub.
+  sockets included. The list limits where data can go, not what: a child can
+  still push to or create anything its token allows on GitHub.
 
 ## Not here yet
 
@@ -73,8 +74,6 @@ Each of these is its own change:
   `sessions/`, and refuses senders from another config dir. Each child is
   pid 2 in its namespace, so its default socket names would collide too;
   `claude --messaging-socket-path` can name its own.
-- Token scoping: `PERSONAL_ACCESS_TOKEN` reaches every child unscoped, and
-  repos that need another token, such as `NYCDSA_ACCESS_TOKEN`, get none.
 - Memory caps: a per-session cgroup limit.
 - A scope's own store for bare `bd`.
 - An orchestrator mode. A wrapped orchestrator cannot reach tmux, so it needs

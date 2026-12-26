@@ -79,7 +79,7 @@ cleanup() {
 }
 
 child() {
-  local repo worktree config cache common gitdir back command real target name var kept allowed proxied=()
+  local repo worktree config cache common gitdir back command real target token name var kept allowed proxied=()
   repo=$(realpath -e "$1") worktree=$(realpath -e "$2") config=$(realpath -m "$3")
   if ! common=$(timeout 5 git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
     || ! gitdir=$(timeout 5 git -C "$worktree" rev-parse --absolute-git-dir); then
@@ -103,10 +103,16 @@ child() {
   local -A passed=()
   for var in PATH HOME USER LOGNAME SHELL HOSTNAME TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION \
     LANG LC_ALL LC_CTYPE TZ LS_COLORS EDITOR VISUAL GIT_EDITOR NODE_OPTIONS COREPACK_ENABLE_AUTO_PIN \
-    NIX_PROFILES NIX_PATH NIX_SSL_CERT_FILE SSL_CERT_FILE LOCALE_ARCHIVE XDG_DATA_DIRS PERSONAL_ACCESS_TOKEN GH_TOKEN; do
+    NIX_PROFILES NIX_PATH NIX_SSL_CERT_FILE SSL_CERT_FILE LOCALE_ARCHIVE XDG_DATA_DIRS GH_TOKEN; do
     passed[$var]=1
   done
   real=$(readlink -f "$command")
+  token=${SANDBOX_TOKEN_VAR-PERSONAL_ACCESS_TOKEN}
+  if [ -n "$token" ]; then
+    [[ "$token" =~ ^[A-Z][A-Z0-9_]*_ACCESS_TOKEN$ ]] \
+      || { echo "SANDBOX_TOKEN_VAR is $token: name a variable ending in _ACCESS_TOKEN" >&2; exit 1; }
+    [ -n "$(printenv -- "$token")" ] || { echo "no GitHub token for this repo: $token is unset or empty" >&2; exit 1; }
+  fi
 
   mkdir -p "$HOME/.local/share/claude-children"
   chmod 700 "$HOME/.local/share/claude-children"
@@ -191,11 +197,11 @@ child() {
   trap cleanup EXIT
   (
     drop=()
+    if [ -n "$token" ]; then GH_TOKEN=$(printenv -- "$token"); export GH_TOKEN; else unset GH_TOKEN; fi
     while IFS= read -r -d '' var; do
       var=${var%%=*}
       [ -n "${passed[$var]:-}" ] || drop+=(-u "$var")
     done < <(env -0)
-    if [ -n "${PERSONAL_ACCESS_TOKEN:-}" ]; then export GH_TOKEN=$PERSONAL_ACCESS_TOKEN; else drop+=(-u GH_TOKEN); fi
     exec env "${drop[@]}" "$bwrap" "${args[@]}" \
       --chdir "$worktree" \
       --setenv XDG_RUNTIME_DIR "/run/user/$uid" \
