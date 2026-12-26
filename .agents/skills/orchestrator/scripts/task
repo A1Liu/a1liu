@@ -5,6 +5,7 @@ user_label=needs-user
 todo_label=todo
 review_label=review
 deploy_label=deploy
+parked_label=parked
 
 usage() {
   cat >&2 <<'EOF'
@@ -17,6 +18,9 @@ usage: task <scope> <command>
   next                                 tasks that may start now: id and repo
   start <id> <session id> <link>       a child session works on it
   session <id>                         the child's session id and link
+  park <id>                            its child was stopped on purpose:
+                                       keep the session, but don't resume it
+  unpark <id>                          resume it again when its window is gone
   stuck <id> <reason>                  the child cannot go on
   review <id> <PR URL | ref>           work awaits the user's review; a ref is
                                        a doc link, branch@sha or file path
@@ -171,6 +175,7 @@ sync() {
   rows=$(tasks show "${ids[@]}" --json)
   rows=$(jq -c -L "$(dirname "$0")" \
     --arg user "$user_label" --arg todo "$todo_label" --arg review "$review_label" --arg deploy "$deploy_label" \
+    --arg parked "$parked_label" \
     --argjson all null --argjson blocked null --argjson repos null 'include "task"; pr_rows' <<<"$rows")
   while IFS= read -r row; do
     [ -z "$row" ] || sync_task
@@ -180,6 +185,7 @@ sync() {
 query() {
   jq -nr -L "$(dirname "$0")" \
     --arg user "$user_label" --arg todo "$todo_label" --arg review "$review_label" --arg deploy "$deploy_label" \
+    --arg parked "$parked_label" \
     --argjson all "$(tasks list --json --limit 0)" \
     --argjson blocked "$(tasks blocked --json)" \
     --argjson repos "$repos" \
@@ -220,13 +226,25 @@ case "$command" in
   start)
     need $# 3
     tasks update "$1" --unset-metadata stuck >/dev/null
-    tasks update "$1" -s in_progress --remove-label "$todo_label" \
+    tasks update "$1" -s in_progress --remove-label "$todo_label" --remove-label "$parked_label" \
       --metadata "$(metadata --arg session_id "$2" --arg session_url "$3")" \
       --append-notes "session: $2 $3" >/dev/null
     ;;
   session)
     need $# 1
     tasks show "$1" --json | jq -r '.[0].metadata // {} | [.session_id, .session_url] | map(. // "") | @tsv'
+    ;;
+  park)
+    need $# 1
+    if [ -z "$(tasks show "$1" --json | jq -r '.[0].metadata.session_id // empty')" ]; then
+      echo "$1 has no session to park: run task start first" >&2
+      exit 1
+    fi
+    tasks update "$1" --add-label "$parked_label" >/dev/null
+    ;;
+  unpark)
+    need $# 1
+    tasks update "$1" --remove-label "$parked_label" >/dev/null
     ;;
   stuck)
     need $# 2

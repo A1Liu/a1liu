@@ -65,6 +65,8 @@ the task with that real path, so one repo has one label.
 | One task must wait for another | `after <task> <blocker>` |
 | A child starts or resumes | `start <task> <session id> <link>` |
 | A child cannot go on | `stuck <task> "<reason>"` |
+| You stop a child on purpose, such as to free memory while its PR awaits review | `park <task>`, then `scripts/child <scope> stop <task>` |
+| A parked task needs its child again | `unpark <task>`. The next wake resumes it |
 | A child opens or updates its PR | `review <task> <PR URL>` |
 | A child finishes work that is not a PR | `review <task> "<ref>"`: a doc link, `branch@sha` or file path |
 | The user sends it back | `rework <task>`, then message the child |
@@ -82,7 +84,8 @@ the task with that real path, so one repo has one label.
    PR marks it ready for review, but never undoes `rework`.
 2. `task list`, `ListAgents` and
    `tmux list-windows -t =orch-<scope>`. When a started task's window or
-   session is gone, resume it with `scripts/child <scope> resume`. If that
+   session is gone, resume it with `scripts/child <scope> resume`, unless
+   `task list` shows it as parked. If that
    fails, run `task stuck` with the reason.
 3. `list_triggers` with `include_completed: true`. When you create a
    scheduled task, including a `send_later` reminder, run
@@ -127,6 +130,11 @@ Then:
   with the session id from `task session <task id>`.
   It refuses while the task's window still exists.
 - Link again: `scripts/child <scope> link <task id>`.
+- Park: `task park <task id>`, then `scripts/child <scope> stop <task id>`.
+  Use it to free memory while the task waits, such as on review. The session
+  id and link stay recorded, and wake step 2 leaves the task alone. `task
+  unpark <task id>` hands it back to wake step 2, and resuming it yourself
+  with `task start` unparks it too.
 - Close: `scripts/child <scope> stop <task id>`, only once the user says the
   task is finished. A child that opened its PR waits for review, not for
   closing.

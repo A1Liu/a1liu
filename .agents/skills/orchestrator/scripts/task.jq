@@ -44,7 +44,7 @@ def list:
       . as $t
       | ([row]
          + [repo // empty | link(.; $repos[.])]
-         + [session] + [prs] + [review_ref_links]
+         + [session] + [select(has_label($parked)) | "parked"] + [prs] + [review_ref_links]
          + [.metadata.stuck // empty | "stuck: \(.)"]
          + [$blockers[.id] // [] | select(length > 0)
             | "blocked by " + (map($by_id[.] // { id: ., title: "closed" } | ref) | join(", "))]
