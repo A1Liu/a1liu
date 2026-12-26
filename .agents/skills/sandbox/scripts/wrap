@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  echo "usage: wrap child <worktree> <config dir> [--] <command> [<arg>]..." >&2
+  exit 2
+}
+
+bwrap=$(command -v bwrap || echo "$HOME/.nix-profile/bin/bwrap")
+[ -x "$bwrap" ] || { echo "no bwrap: install bubblewrap" >&2; exit 1; }
+[ "$(cat /proc/sys/dev/tty/legacy_tiocsti 2>/dev/null)" = 0 ] \
+  || { echo "TIOCSTI is on, so a wrapped command could type into its terminal: set sysctl dev.tty.legacy_tiocsti=0" >&2; exit 1; }
+uid=$(id -u)
+args=(
+  --ro-bind / /
+  --dev /dev
+  --proc /proc
+  --tmpfs /tmp
+  --unshare-all --share-net
+  --die-with-parent
+)
+
+hide() {
+  if [ -d "$1" ]; then
+    args+=(--tmpfs "$1")
+  elif [ -e "$1" ] || [ -L "$1" ]; then
+    args+=(--ro-bind /dev/null "$1")
+  fi
+}
+
+bind() {
+  args+=("$1" "$2" "$2")
+}
+
+child() {
+  local worktree config cache="$HOME/.cache/claude-children" common gitdir real name
+  worktree=$(realpath -e "$1") config=$(realpath -m "$2")
+  if ! common=$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
+    || ! gitdir=$(git -C "$worktree" rev-parse --absolute-git-dir); then
+    echo "not a git worktree: $1" >&2
+    exit 1
+  fi
+  [[ "$gitdir" = "$common/worktrees/"* ]] || { echo "not a linked worktree: $1" >&2; exit 1; }
+  shift 2
+  [ "${1:-}" != -- ] || shift
+  [ $# -ge 1 ] || usage
+  real=$(readlink -f "$(command -v "$1")") || { echo "no command $1" >&2; exit 1; }
+
+  mkdir -p "$HOME/.local/share/claude-children"
+  for path in "$HOME/.claude" "$HOME/.claude.json" "$HOME/.local/share/claude" \
+    "$HOME/.local/share/claude-children" "$HOME/.local/share/orchestrator" "/run/user/$uid" /run/dbus; do
+    hide "$path"
+  done
+  bind --ro-bind "$real"
+  [ ! -d "$HOME/.claude/hooks" ] || bind --ro-bind "$HOME/.claude/hooks"
+
+  mkdir -p "$config" "$cache"
+  bind --bind "$config"
+  for name in CLAUDE.md settings.json hooks skills agents; do
+    [ -e "$HOME/.claude/$name" ] || continue
+    [ ! -L "$config/$name" ] || rm "$config/$name"
+    if [ -e "$config/$name" ]; then :
+    elif [ -d "$HOME/.claude/$name" ]; then mkdir "$config/$name"
+    else touch "$config/$name"
+    fi
+    args+=(--ro-bind "$(readlink -f "$HOME/.claude/$name")" "$config/$name")
+  done
+  bind --bind "$cache"
+
+  bind --bind "$worktree"
+  bind --bind "$common"
+  mkdir -p "$common/hooks" "$common/info"
+  for name in config hooks info worktrees; do
+    bind --ro-bind "$common/$name"
+  done
+  bind --bind "$gitdir"
+
+  exec "$bwrap" "${args[@]}" \
+    --chdir "$worktree" \
+    --unsetenv TMUX --unsetenv TMUX_PANE --unsetenv SSH_AUTH_SOCK --unsetenv DBUS_SESSION_BUS_ADDRESS \
+    --setenv XDG_RUNTIME_DIR "/run/user/$uid" \
+    --setenv CLAUDE_CONFIG_DIR "$config" \
+    --setenv XDG_CACHE_HOME "$cache" \
+    --setenv npm_config_cache "$cache/npm" \
+    --setenv npm_config_store_dir "$cache/pnpm-store" \
+    --setenv DISABLE_AUTOUPDATER 1 \
+    -- "$@"
+}
+
+case "${1:-}" in
+  child) [ $# -ge 4 ] || usage; shift; child "$@" ;;
+  *) usage ;;
+esac
