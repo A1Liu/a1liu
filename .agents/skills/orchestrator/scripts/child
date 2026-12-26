@@ -202,8 +202,8 @@ allowed_hosts() {
 
 token_var() {
   local url repo owner var
-  url=$(git -C "$dir" remote get-url origin 2>/dev/null) || url=""
-  repo=$(sed -E 's#^[a-z+]+://([^/@]*@)?[^/]+/##; s#^[^/@:]+@[^:/]+:##; s#\.git$##; s#/+$##' <<<"$url" | tr '[:upper:]' '[:lower:]')
+  url=$(git -C "$dir" config --get remote.origin.url) || url=""
+  repo=$(tr '[:upper:]' '[:lower:]' <<<"$url" | sed -E 's#^[a-z+]+://([^/@]*@)?[^/]+/##; s#^([^/@:]+@)?[^:/]+:##; s#/+$##; s#\.git$##')
   [[ "$repo" =~ ^[a-z0-9._-]+/[a-z0-9._-]+$ ]] || repo=""
   owner=${repo%%/*}
   var=""
@@ -214,8 +214,9 @@ token_var() {
     var=PERSONAL_ACCESS_TOKEN
     [ "$owner" != nycdsa ] || var=NYCDSA_ACCESS_TOKEN
   fi
-  [[ "$var" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "the github-token setting for ${repo:-this repo} is $var: name a variable" >&2; exit 1; }
-  zsh -ic '[ -n "${(P)1}" ]' zsh "$var" </dev/null >/dev/null 2>&1 \
+  [[ "$var" =~ ^[A-Z][A-Z0-9_]*_ACCESS_TOKEN$ ]] \
+    || { echo "the github-token setting for ${repo:-this repo} is $var: name a variable ending in _ACCESS_TOKEN" >&2; exit 1; }
+  env -u "$var" zsh -ic "[ -n \"\${(P)1}\" ]" zsh "$var" </dev/null >/dev/null 2>&1 \
     || { echo "no GitHub token for ${repo:-this repo}: $var is unset or empty in zsh" >&2; exit 1; }
   echo "$var"
 }

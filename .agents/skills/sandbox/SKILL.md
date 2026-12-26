@@ -43,8 +43,8 @@ usage. Inside:
   Kerberos, is reachable.
 - Environment: only a fixed list of variables passes in, such as `PATH`,
   `HOME`, the terminal, locale and nix ones, and one credential, as
-  `GH_TOKEN`: the value of the variable that `SANDBOX_TOKEN_VAR` names,
-  `PERSONAL_ACCESS_TOKEN` by default. `gh` and the user's `gh` credential
+  `GH_TOKEN`: the value of the variable that `SANDBOX_TOKEN_VAR` names, which
+  must end in `_ACCESS_TOKEN`, `PERSONAL_ACCESS_TOKEN` by default. `gh` and the user's `gh` credential
   helper push with it. `wrap` refuses to start when that variable is empty,
   and passes no token when `SANDBOX_TOKEN_VAR` is set but empty. The variable
   itself and other tokens in the user's environment stay out.

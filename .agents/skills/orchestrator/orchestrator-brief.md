@@ -37,7 +37,10 @@ default when unset: add a repo's own services there. It gets one GitHub
 token, from the variable that kv `github-token:<owner>/<repo>`,
 `github-token:<owner>` or `github-token` names, in that order. Without one,
 it gets `NYCDSA_ACCESS_TOKEN` for `nycdsa` repos and `PERSONAL_ACCESS_TOKEN`
-for the rest. Set these to a token scoped to that repo.
+for the rest. Point them at a variable ending in `_ACCESS_TOKEN` that the
+user's `zsh -ic` exports, holding a fine-grained token for that one repo with
+Contents and Pull requests read and write, plus Actions read for CI logs and
+Workflows read and write if children edit `.github/workflows`.
 
 ## Rules
 

@@ -109,8 +109,9 @@ child() {
   real=$(readlink -f "$command")
   token=${SANDBOX_TOKEN_VAR-PERSONAL_ACCESS_TOKEN}
   if [ -n "$token" ]; then
-    [[ "$token" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "SANDBOX_TOKEN_VAR is $token: name a variable" >&2; exit 1; }
-    [ -n "${!token:-}" ] || { echo "no GitHub token for this repo: $token is unset or empty" >&2; exit 1; }
+    [[ "$token" =~ ^[A-Z][A-Z0-9_]*_ACCESS_TOKEN$ ]] \
+      || { echo "SANDBOX_TOKEN_VAR is $token: name a variable ending in _ACCESS_TOKEN" >&2; exit 1; }
+    [ -n "$(printenv -- "$token")" ] || { echo "no GitHub token for this repo: $token is unset or empty" >&2; exit 1; }
   fi
 
   mkdir -p "$HOME/.local/share/claude-children"
@@ -196,7 +197,7 @@ child() {
   trap cleanup EXIT
   (
     drop=()
-    if [ -n "$token" ]; then export GH_TOKEN=${!token}; else unset GH_TOKEN; fi
+    if [ -n "$token" ]; then GH_TOKEN=$(printenv -- "$token"); export GH_TOKEN; else unset GH_TOKEN; fi
     while IFS= read -r -d '' var; do
       var=${var%%=*}
       [ -n "${passed[$var]:-}" ] || drop+=(-u "$var")
