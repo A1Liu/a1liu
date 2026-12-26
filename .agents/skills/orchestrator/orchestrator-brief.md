@@ -69,11 +69,15 @@ the task with that real path, so one repo has one label.
 | A child finishes work that is not a PR | `review <task> "<ref>"`: a doc link, `branch@sha` or file path |
 | The user sends it back | `rework <task>`, then message the child |
 | The user says the task is finished | `done <task> ["<one line>"]`. An open PR is not done; `sync` closes a task whose PR merged, and leaves a task with a ref to `done` |
+| The user says a repo deploys after merge | `deploys <repo> on`. `sync` then holds its merged tasks, and their dependents, until `deployed`. `off` undoes it |
+| The user says merged work is deployed | `deployed <task>` |
 
 ## Each time you wake
 
 1. `task sync`. It reads each task's PRs from GitHub. When none is open and
    one merged, it closes the task: stop that task's child with `scripts/child <scope> stop`.
+   In a `deploys` repo, it marks the task awaiting deploy instead: stop the
+   child the same way.
    When all closed unmerged, the task is stuck. A newly ready
    PR marks it ready for review, but never undoes `rework`.
 2. `task list`, `ListAgents` and
