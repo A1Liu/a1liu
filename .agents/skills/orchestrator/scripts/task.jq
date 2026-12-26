@@ -8,6 +8,7 @@ def tasks: [$all[] | select(.status != "deferred" and .status != "pinned")];
 def category($blockers):
   if has_label($user) then "user"
   elif .status == "blocked" then "blocked"
+  elif has_label($deploy) and .status != "closed" then "deploy"
   elif has_label($review) then "review"
   elif has_label($todo) then "todo"
   elif $blockers[.id] // [] | length > 0 then "blocked"
@@ -17,7 +18,7 @@ def category($blockers):
 def next:
   blockers as $blockers
   | tasks as $tasks
-  | [$tasks[] | select(active and (has_label($user) | not)) | repo] as $busy
+  | [$tasks[] | select(active and (has_label($user) | not) and (has_label($deploy) | not)) | repo] as $busy
   | [$tasks[] | select(category($blockers) == "progress" and .status == "open" and repo != null and (repo as $r | $busy | index($r) | not))]
   | sort_by(.priority, .created_at) | group_by(repo) | map(first) | sort_by(.priority, .created_at)[]
   | "\(.id)\t\(repo)";
@@ -53,7 +54,8 @@ def list:
         ) | join(", ");
     [
       ["user", "User tasks"], ["todo", "Todo"], ["blocked", "Blocked"],
-      ["progress", "In progress"], ["review", "Ready for review"]
+      ["progress", "In progress"], ["review", "Ready for review"],
+      ["deploy", "Awaiting deploy"]
     ] as $sections
   | ($tasks | group_by(category($blockers))
      | map({ key: (.[0] | category($blockers)), value: sort_by(.priority, .created_at) }) | from_entries) as $groups
@@ -69,7 +71,7 @@ def pr_urls:
 def pr_rows:
   .[]
   | select(.status != "closed")
-  | { id, status, review: has_label($review),
+  | { id, status, repo: repo, review: has_label($review), deploy: has_label($deploy),
       sync_stuck: (.status == "blocked" and (.metadata.synced_closed // "") != "" and .metadata.stuck == .metadata.synced_closed),
       synced_closed: (.metadata.synced_closed // ""), synced_review: (.metadata.synced_review // ""),
       urls: pr_urls, has_refs: (review_refs | length > 0) }

@@ -4,6 +4,7 @@ set -euo pipefail
 user_label=needs-user
 todo_label=todo
 review_label=review
+deploy_label=deploy
 
 usage() {
   cat >&2 <<'EOF'
@@ -21,8 +22,11 @@ usage: task <scope> <command>
                                        a doc link, branch@sha or file path
   rework <id>                          the user sent it back to the child
   done <id> [reason]                   close it
+  deploys <repo> on|off                <repo>'s merged tasks wait for deployed
+  deployed <id>                        its merged work is deployed: close it
   list                                 the task list, as markdown
-  sync                                 move tasks by their GitHub PR's state
+  sync                                 move tasks by their GitHub PR's state;
+                                       in a deploys repo, a merge awaits deployed
 EOF
   exit 2
 }
@@ -121,6 +125,14 @@ sync_task() {
     return
   fi
   if [ -z "$ready" ] && [ "$open" = 0 ] && [ ${#merged[@]} -gt 0 ]; then
+    if [ -v "deploys[$(field .repo)]" ]; then
+      [ "$(field .deploy)" = true ] && return
+      tasks update "$id" --unset-metadata stuck --unset-metadata synced_closed >/dev/null
+      tasks update "$id" -s in_progress --add-label "$deploy_label" --remove-label "$review_label" \
+        --metadata "$(metadata --arg merged "${merged[*]}")" --append-notes "merged: ${merged[*]}" >/dev/null
+      echo "$id: merged as ${merged[*]}, awaits deploy"
+      return
+    fi
     tasks close "$id" --force -r "Merged as ${merged[*]}" >/dev/null
     echo "$id: done, merged as ${merged[*]}"
     return
@@ -144,15 +156,19 @@ sync_task() {
   fi
 }
 
+declare -A deploys=()
 sync() {
-  local list rows row
+  local list rows row repo
   local -a ids
+  while IFS= read -r repo; do
+    deploys[$repo]=1
+  done < <(tasks kv list --json | jq -r 'keys[] | select(startswith("deploys:")) | ltrimstr("deploys:")')
   list=$(tasks list --json --limit 0)
   mapfile -t ids < <(jq -r '.[] | select(.status != "closed") | .id' <<<"$list")
   [ ${#ids[@]} -gt 0 ] || return 0
   rows=$(tasks show "${ids[@]}" --json)
   rows=$(jq -c -L "$(dirname "$0")" \
-    --arg user "$user_label" --arg todo "$todo_label" --arg review "$review_label" \
+    --arg user "$user_label" --arg todo "$todo_label" --arg review "$review_label" --arg deploy "$deploy_label" \
     --argjson all null --argjson blocked null --argjson repos null 'include "task"; pr_rows' <<<"$rows")
   while IFS= read -r row; do
     [ -z "$row" ] || sync_task
@@ -161,7 +177,7 @@ sync() {
 
 query() {
   jq -nr -L "$(dirname "$0")" \
-    --arg user "$user_label" --arg todo "$todo_label" --arg review "$review_label" \
+    --arg user "$user_label" --arg todo "$todo_label" --arg review "$review_label" --arg deploy "$deploy_label" \
     --argjson all "$(tasks list --json --limit 0)" \
     --argjson blocked "$(tasks blocked --json)" \
     --argjson repos "$repos" \
@@ -223,12 +239,12 @@ case "$command" in
       pr=$2
     fi
     if [ -n "$pr" ]; then
-      tasks update "$1" -s in_progress --add-label "$review_label" --unset-metadata stuck \
+      tasks update "$1" -s in_progress --add-label "$review_label" --remove-label "$deploy_label" --unset-metadata stuck \
         --external-ref "$pr" --append-notes "pr: $pr" >/dev/null
       tasks update "$1" --metadata "$(metadata --arg synced_review "$pr")" >/dev/null
     else
       [[ "$2" = *[![:space:]]* && "$2" != *[[:cntrl:]]* ]] || usage
-      tasks update "$1" -s in_progress --add-label "$review_label" --unset-metadata stuck \
+      tasks update "$1" -s in_progress --add-label "$review_label" --remove-label "$deploy_label" --unset-metadata stuck \
         --append-notes "ref: $2" >/dev/null
     fi
     ;;
@@ -239,6 +255,25 @@ case "$command" in
   done)
     need $# 1 2
     tasks close "$1" --force ${2:+-r "$2"} >/dev/null
+    ;;
+  deploys)
+    need $# 2
+    repo=$("$(dirname "$0")/repo" label "$1")
+    case "$2" in
+      on) tasks kv set "deploys:$repo" 1 >/dev/null ;;
+      off) tasks kv clear "deploys:$repo" >/dev/null ;;
+      *) usage ;;
+    esac
+    ;;
+  deployed)
+    need $# 1
+    row=$(tasks show "$1" --json | jq -c --arg deploy "$deploy_label" \
+      '.[0] | { deploy: ((.labels // []) | index($deploy) != null), merged: (.metadata.merged // "") }')
+    if [ "$(field .deploy)" != true ]; then
+      echo "$1 does not await a deploy: run task sync, or close it with task done" >&2
+      exit 1
+    fi
+    tasks close "$1" --force -r "Merged as $(field .merged), deployed" >/dev/null
     ;;
   list)
     need $# 0
