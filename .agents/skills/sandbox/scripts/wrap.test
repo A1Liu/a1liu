@@ -48,13 +48,16 @@ echo "store_config=$(t "touch $HOME/code/r/.git/config")"
 echo "store_hooks=$(t "touch $HOME/code/r/.git/hooks/x")"
 echo "store_modules=$(t "touch $HOME/code/r/.git/modules/x")"
 echo "own_cache=$(t "touch $XDG_CACHE_HOME/x")"
+echo "run=$(ls -A /run | tr '\n' ' ')"
+echo "run_user=$(ls -A /run/user | tr '\n' ' ')$(stat -c %a "$XDG_RUNTIME_DIR")"
+echo "resolv=$(t "test -r /etc/resolv.conf")"
 echo "other_cache=$(t "test -e $HOME/.cache/claude-children/s/other/f")"
 echo "pat=$PERSONAL_ACCESS_TOKEN gh=$GH_TOKEN github=${GITHUB_TOKEN:-} fn=$(env | grep -c '^BASH_FUNC' || true)"
 EOF
 )
 out=$(export -f check; PERSONAL_ACCESS_TOKEN=P1 GITHUB_TOKEN=G1 jail /bin/sh -c "$probe")
 for want in ssh=no zshrc=no other_repo=no commit=yes store_config=no store_hooks=no store_modules=no \
-  own_cache=yes other_cache=no "pat=P1 gh=P1 github= fn=0"; do
+  own_cache=yes other_cache=no "run=user " "run_user=$(id -u) 700" resolv=yes "pat=P1 gh=P1 github= fn=0"; do
   check "inside: ${want%%=*}" "$(grep -x "${want%%=*}=.*" <<<"$out" || true)" "$want"
 done
 
@@ -126,6 +129,27 @@ out=$(SANDBOX_HOSTS="example.org:$port 127.0.0.1:$port" jail /bin/sh -c "$net")
 for want in "allowed=200 200" "other_port=403 000" "other_host=403" "plain=405" "smuggled=HTTP/1.1 403 Forbidden" "direct=none"; do
   check "network: ${want%%=*}" "$(grep -x "${want%%=*}=.*" <<<"$out" || true)" "$want"
 done
+abstract=$(cat <<'EOF'
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect(b"\0" + sys.argv[1].encode())
+    print("reached")
+except OSError:
+    print("refused")
+EOF
+)
+python3 -c 'import socket, sys, time
+s = socket.socket(socket.AF_UNIX)
+s.bind(b"\0" + sys.argv[1].encode())
+s.listen(1)
+time.sleep(30)' "wrap-test-$$" &
+listener=$!
+sleep 0.5
+check "host abstract socket reachable outside" "$(python3 -c "$abstract" "wrap-test-$$")" reached
+check "host abstract socket hidden inside" "$(jail python3 -c "$abstract" "wrap-test-$$")" refused
+check "* shares abstract sockets too" "$(SANDBOX_HOSTS='*' jail python3 -c "$abstract" "wrap-test-$$")" reached
+kill "$listener"
 check "* shares the host network" "$(SANDBOX_HOSTS='*' jail curl -s -m 5 "http://127.0.0.1:$port/page")" served
 check "* among hosts refuses to start" "$(SANDBOX_HOSTS='github.com *' jail /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused
 check "a bad host refuses to start" "$(SANDBOX_HOSTS='a:b' jail /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused

@@ -35,9 +35,11 @@ usage. Inside:
   user's git config (`~/.gitconfig`, `~/.gitconfig.local`,
   `~/.gitignore_global`), `~/.claude/hooks` and the command itself, and,
   writable, the worktree, the git store, the config dir and the cache. Shell
-  init files, `~/.ssh` and other repos are out of sight. `/run/user/<uid>`
-  and the system bus are hidden, and `/tmp` is empty and private, so no tmux
-  or other socket there is reachable.
+  init files, `~/.ssh` and other repos are out of sight. `/run` holds only an
+  empty, private `/run/user/<uid>`, plus, read-only, `/run/current-system`
+  and the files that `/etc` links into `/run`, such as `resolv.conf` under
+  systemd-resolved. `/tmp` is empty and private too, so no host socket
+  there, such as tmux, the system bus, journald or Kerberos, is reachable.
 - Environment: only a fixed list of variables passes in, such as `PATH`,
   `HOME`, the terminal, locale and nix ones, and one credential,
   `PERSONAL_ACCESS_TOKEN`. `GH_TOKEN` is set to it, so `gh` and the user's
@@ -55,7 +57,8 @@ usage. Inside:
   other hosts, other ports and plain HTTP. The default covers Claude's API,
   login and Remote Control (`anthropic.com`, `claude.ai`, `claude.com`),
   GitHub and the npm registry, which bun uses too, and leaves out telemetry
-  hosts. `SANDBOX_HOSTS='*'` shares the host network instead. The list limits
+  hosts. `SANDBOX_HOSTS='*'` shares the host network instead, abstract Unix
+  sockets included. The list limits
   where data can go, not what: with `PERSONAL_ACCESS_TOKEN`, a child can
   still push to or create anything that token allows on GitHub.
 
