@@ -3,10 +3,11 @@ def repo: [(.labels // [])[] | select(startswith("repo:")) | ltrimstr("repo:")] 
 def active: .status == "in_progress" or .status == "hooked" or .status == "blocked";
 
 def blockers: $blocked | map({ key: .id, value: (.blocked_by // []) }) | from_entries;
-def tasks: [$all[] | select(.status != "deferred" and .status != "pinned")];
+def tasks: [$all[] | select(.status != "pinned")];
 
 def category($blockers):
-  if has_label($user) then "user"
+  if .status == "deferred" then "backlog"
+  elif has_label($user) then "user"
   elif .status == "blocked" then "blocked"
   elif has_label($deploy) and .status != "closed" then "deploy"
   elif has_label($review) then "review"
@@ -46,6 +47,7 @@ def list:
          + [repo // empty | link(.; $repos[.])]
          + [session] + [prs] + [review_ref_links]
          + [.metadata.stuck // empty | "stuck: \(.)"]
+         + [select(.status == "deferred") | .defer_until // empty | "until \(.[:10])"]
          + [$blockers[.id] // [] | select(length > 0)
             | "blocked by " + (map($by_id[.] // { id: ., title: "closed" } | ref) | join(", "))]
          + [[$tasks[] | select($blockers[.id] // [] | index($t.id))] | select(length > 0)
@@ -55,7 +57,7 @@ def list:
     [
       ["user", "User tasks"], ["todo", "Todo"], ["blocked", "Blocked"],
       ["progress", "In progress"], ["review", "Ready for review"],
-      ["deploy", "Awaiting deploy"]
+      ["deploy", "Awaiting deploy"], ["backlog", "Backlog"]
     ] as $sections
   | ($tasks | group_by(category($blockers))
      | map({ key: (.[0] | category($blockers)), value: sort_by(.priority, .created_at) }) | from_entries) as $groups

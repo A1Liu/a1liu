@@ -14,6 +14,9 @@ usage: task <scope> <command>
   go <id>                              the user gave the go
   hold <id>                            wait for the user's go again
   after <id> <blocker id>              wait until the blocker closes
+  backlog <id> [<until>]               set it aside; an <until> such as
+                                       +2w or 2027-01-15 brings it back then
+  unbacklog <id>                       bring it back from the backlog
   next                                 tasks that may start now: id and repo
   start <id> <session id> <link>       a child session works on it
   session <id>                         the child's session id and link
@@ -160,13 +163,14 @@ declare -A deploys=()
 sync() {
   local kv list rows row repo
   local -a ids
+  wake
   kv=$(tasks kv list --json)
   kv=$(jq -r 'keys[] | select(startswith("deploys:")) | ltrimstr("deploys:")' <<<"$kv")
   while IFS= read -r repo; do
     [ -z "$repo" ] || deploys[$repo]=1
   done <<<"$kv"
   list=$(tasks list --json --limit 0)
-  mapfile -t ids < <(jq -r '.[] | select(.status != "closed") | .id' <<<"$list")
+  mapfile -t ids < <(jq -r '.[] | select(.status != "closed" and .status != "deferred") | .id' <<<"$list")
   [ ${#ids[@]} -gt 0 ] || return 0
   rows=$(tasks show "${ids[@]}" --json)
   rows=$(jq -c -L "$(dirname "$0")" \
@@ -177,7 +181,12 @@ sync() {
   done <<<"$rows"
 }
 
+wake() {
+  tasks ready --json --limit 0 >/dev/null
+}
+
 query() {
+  wake
   jq -nr -L "$(dirname "$0")" \
     --arg user "$user_label" --arg todo "$todo_label" --arg review "$review_label" --arg deploy "$deploy_label" \
     --argjson all "$(tasks list --json --limit 0)" \
@@ -210,6 +219,15 @@ case "$command" in
   after)
     need $# 2
     tasks dep add "$1" "$2" >/dev/null
+    ;;
+  backlog)
+    need $# 1 2
+    [ $# -eq 2 ] || tasks update "$1" --defer "" >/dev/null
+    tasks defer "$1" ${2:+--until "$2"} >/dev/null
+    ;;
+  unbacklog)
+    need $# 1
+    tasks undefer "$1" >/dev/null
     ;;
   next)
     need $# 0
