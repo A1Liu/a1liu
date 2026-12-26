@@ -248,7 +248,6 @@ export function decideSync(task: Task, prs: PrState[]): SyncAction {
   }
   const review =
     ready !== null &&
-    !hasLabel(task, labels.user) &&
     meta.synced_review !== ready &&
     (task.status === "in_progress" || syncStuck);
   if (!syncStuck && !review) return { kind: "none" };
@@ -411,7 +410,11 @@ function meet(
 ): Task | null {
   const rest = (pending(task) ?? []).filter((k) => !met.includes(k));
   const acceptWhen = asCriteria(rest);
-  store.update(task.id, { set: { acceptWhen } });
+  const childWork = rest.length > 0 && rest.every((k) => prKey.test(k));
+  store.update(task.id, {
+    remove: childWork ? [labels.user] : [],
+    set: { acceptWhen },
+  });
   if (rest.length > 0) {
     return { ...task, metadata: { ...task.metadata, acceptWhen } };
   }
@@ -447,7 +450,6 @@ function apply(store: Store, task: Task, action: SyncAction): void {
       const reason = stuckReason(action.closed);
       store.update(id, {
         status: "blocked",
-        remove: [labels.user],
         set: { stuck: reason, closed: action.closed },
       });
       console.log(`${id}: stuck, ${reason}`);
@@ -622,9 +624,12 @@ export function program(scope: string): Command {
     "work awaits the user's review: a PR URL, doc link, branch@sha or file path",
     (id, ref) => review(store, id, ref)
   );
-  command("rework <id>", "the user sent it back to the child", (id) =>
-    store.update(id, { remove: [labels.user, labels.parked] })
-  );
+  command("rework <id>", "the user sent it back to the child", (id) => {
+    if (repoOf(store.show(id)) === null) {
+      fail(`${id} is a user task: close it with task done`);
+    }
+    store.update(id, { remove: [labels.user, labels.parked] });
+  });
   command("done <id> [reason]", "close it", (id, reason) =>
     store.bd("close", id, "--force", ...flags("-r", [reason]))
   );

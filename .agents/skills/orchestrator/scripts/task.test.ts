@@ -325,7 +325,9 @@ describe("decideSync", () => {
       decideSync(t({ metadata: { synced_review: ready.url } }), [ready])
     ).toEqual({ kind: "none" });
     expect(decideSync(t({ labels: ["needs-user"] }), [ready])).toEqual({
-      kind: "none",
+      kind: "open",
+      unstick: false,
+      ready: ready.url,
     });
     expect(decideSync(t({ status: "blocked" }), [ready])).toEqual({
       kind: "none",
@@ -496,6 +498,23 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
     expect(show()).toMatchObject({
       status: "closed",
       close_reason: "deployed",
+    });
+  }, 60_000);
+
+  test("met leaves the child's PR keys to the child", () => {
+    const id = cli("todo", "foo", "Split it").out.trim();
+    cli("review", id, "https://claude.ai/artifact/doc");
+    cli("await", id, "pr8");
+    expect(cli("met", id, "reviewed").out).toBe(`${id}: awaits pr8\n`);
+    const shown = JSON.parse(bd("show", id, "--json"))[0];
+    expect(shown.labels ?? []).not.toContain("needs-user");
+  }, 60_000);
+
+  test("refuses to rework a user task", () => {
+    const id = cli("user", "Pick a name").out.trim();
+    expect(cli("rework", id)).toMatchObject({
+      code: 1,
+      err: `${id} is a user task: close it with task done\n`,
     });
   }, 60_000);
 
