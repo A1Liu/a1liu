@@ -15,5 +15,8 @@
   - `.agents/workflows/<name>.js` holds Claude Code
     [dynamic workflows](https://code.claude.com/docs/en/workflows).
     `.claude/workflows` links to it.
+- In skill and brief markdown, name the script to run, when to run it, and
+  what to do next. Do not restate what its usage, output or errors already
+  say.
 - Edit `.agents/agents.md`, not `AGENTS.md`. Claude Code's Edit and Write
   tools refuse to write through an instructions symlink.
