@@ -134,14 +134,15 @@ Give a task to its repo's child:
    the prompt file it prints to step 3 or 4. A rule every child's brief needs
    goes in kv key `brief-extra:<name>`.
 3. `scripts/child <scope> handoff ~/code/<repo> <task id> <prompt file>`. It
-   needs no free slot, and takes only a task for that one repo. The brief has the child switch to branch `<task id>` off
+   needs no free slot, and takes only a task for that one repo, to a child
+   that carries no other repo. The brief has the child switch to branch `<task id>` off
    `origin/main`.
 4. With no child running for the repo,
    `scripts/child <scope> start ~/code/<repo> <task id> <prompt file>`. It
    makes the worktree `~/code/<repo>-worktrees/<scope>`, or reuses it if it
    is clean, on branch `<task id>`, and starts the child there. For a task
-   with several repos, start the child of its first repo: stop that repo's
-   child first if it runs. Each other repo gets a worktree on the same
+   with several repos, start the child of its first repo label in
+   alphabetical order: stop that repo's child first if it runs. Each other repo gets a worktree on the same
    branch, added to the session. The branch
    comes off `origin/main` unless it already exists. When `~/code/<repo>` is
    a symlink, the worktree goes beside its real path. When it says `wait`,

@@ -303,14 +303,18 @@ add_repo() {
   [ "$(git -C "$real" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$real/.git" ] \
     || { echo "not a repo's main checkout: $path" >&2; exit 1; }
   [ "$real" != "$dir" ] && [[ " ${also_dirs[*]} " != *" $real "* ]] || { echo "$1 is listed twice" >&2; exit 1; }
-  run="$real-worktrees/$scope-for-${label//\//-}"
+  run="$real-worktrees/$scope+${label//\//+}"
   [[ "$run" != *[[:space:]]* ]] || { echo "$real has whitespace in its path" >&2; exit 1; }
   also_labels+=("$repo") also_dirs+=("$real") also_runs+=("$run")
 }
 
 recorded_also() {
   local value extra
-  value=$("$here/tasks" "$scope" kv get "also:$label" 2>/dev/null) || return 0
+  if ! value=$("$here/tasks" "$scope" kv get "also:$label" 2>&1); then
+    [ "$value" = "also:$label (not set)" ] && return 0
+    echo "cannot read kv also:$label: $value" >&2
+    exit 1
+  fi
   read -ra value <<<"$value"
   for extra in "${value[@]}"; do
     add_repo "$extra"
@@ -336,19 +340,24 @@ extras() {
   done < <(tail -n +2 <<<"$repos")
 }
 
+clean() {
+  local repo="$1" run="$2" changes
+  [ -e "$run" ] || return 0
+  of_repo "$run" "$repo" || { echo "$run is not a worktree of $repo" >&2; exit 1; }
+  changes=$(timeout 10 git -C "$run" -c core.fsmonitor=false status --porcelain --ignore-submodules=all) \
+    || { echo "cannot read the status of worktree $run" >&2; exit 1; }
+  [ -z "$changes" ] \
+    || { echo "worktree $run has uncommitted changes: commit or drop them first" >&2; exit 1; }
+}
+
 checkout() {
-  local repo="$1" run="$2" branch="$3" changes
+  local repo="$1" run="$2" branch="$3"
   timeout 60 git -C "$repo" -c core.hooksPath=/dev/null fetch -q origin main
   if [ ! -e "$run" ] && has_branch "$repo" "$branch"; then
     git -C "$repo" -c core.hooksPath=/dev/null worktree add -q "$run" "$branch"
   elif [ ! -e "$run" ]; then
     git -C "$repo" -c core.hooksPath=/dev/null worktree add -q --no-track "$run" -b "$branch" origin/main
   else
-    of_repo "$run" "$repo" || { echo "$run is not a worktree of $repo" >&2; exit 1; }
-    changes=$(timeout 10 git -C "$run" -c core.fsmonitor=false status --porcelain --ignore-submodules=all) \
-      || { echo "cannot read the status of worktree $run" >&2; exit 1; }
-    [ -z "$changes" ] \
-      || { echo "worktree $run has uncommitted changes: commit or drop them first" >&2; exit 1; }
     if has_branch "$repo" "$branch"; then
       timeout 30 git -C "$run" -c core.hooksPath=/dev/null -c core.fsmonitor=false switch -q "$branch"
     else
@@ -456,6 +465,10 @@ start() {
   if [ "$name" != "$orchestrator" ]; then
     same_token
     run=$(worktree)
+    clean "$dir" "$run"
+    for i in "${!also_dirs[@]}"; do
+      clean "${also_dirs[$i]}" "${also_runs[$i]}"
+    done
     checkout "$dir" "$run" "$branch"
     for i in "${!also_dirs[@]}"; do
       checkout "${also_dirs[$i]}" "${also_runs[$i]}" "$branch"
@@ -477,8 +490,12 @@ handoff() {
   [ "$name" != "$orchestrator" ] || usage
   [[ "$1" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad task id: $1" >&2; exit 1; }
   repos=$(task_repos "$1") || exit 1
+  [ -n "$repos" ] || { echo "task $1 has no repo" >&2; exit 1; }
   [ "$repos" = "$label" ] \
     || { echo "task $1 is for $(tr '\n' ' ' <<<"$repos")rather than $label alone: stop this child, then start one for the task" >&2; exit 1; }
+  recorded_also
+  [ ${#also_labels[@]} -eq 0 ] \
+    || { echo "this child also carries ${also_labels[*]}: stop it, then start one for task $1" >&2; exit 1; }
   shift
   [ -r "$1" ] || { echo "no prompt file $1" >&2; exit 1; }
   exists "$name" || { echo "no window $name: start the child instead" >&2; exit 1; }
