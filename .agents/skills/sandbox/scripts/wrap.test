@@ -82,6 +82,21 @@ printf '{"claudeAiOauth":{"accessToken":"OWN","refreshToken":"R2"}}' >"$config/.
 jail /bin/true
 check "child's own login kept" "$(jq -r .claudeAiOauth.accessToken "$config/.credentials.json")" OWN
 
+host_trust() {
+  jq -n --arg r "$HOME/code/r" --arg o "$HOME/code/o" --argjson trusted "$1" \
+    '{hasCompletedOnboarding: true, projects: {($r): {hasTrustDialogAccepted: $trusted, allowedTools: ["x"]},
+      ($o): {hasTrustDialogAccepted: true}, ($r + "-worktrees"): {hasTrustDialogAccepted: true}}}' >"$HOME/.claude.json"
+}
+fresh="$HOME/.local/share/claude-children/s/fresh"
+host_trust false
+(cd "$worktree" && TEST_ACCESS_TOKEN=T1 "$wrap" child "$HOME/code/r" . "$fresh" -- /bin/true)
+check "trust: none when the host does not trust the repo" "$(jq -c '.projects // "none"' "$fresh/.claude.json")" '"none"'
+host_trust true
+(cd "$worktree" && TEST_ACCESS_TOKEN=T1 "$wrap" child "$HOME/code/r" . "$fresh" -- /bin/true)
+check "trust: the repo and its worktree only, when the host trusts the repo" "$(jq -c .projects "$fresh/.claude.json")" \
+  "$(jq -nc --arg r "$HOME/code/r" --arg w "$worktree" '{($r): {hasTrustDialogAccepted: true}, ($w): {hasTrustDialogAccepted: true}}')"
+printf '{"hasCompletedOnboarding":true,"lastOnboardingVersion":"1","oauthAccount":{"emailAddress":"x"}}' >"$HOME/.claude.json"
+
 TEST_ACCESS_TOKEN=SECRET_IN_ARGV jail /bin/sleep 2 &
 sleep 1
 tree() { echo "$1"; local child; for child in $(pgrep -P "$1"); do tree "$child"; done; }
@@ -212,6 +227,14 @@ out=$(cd "$HOME/code/r" && A_ACCESS_TOKEN=A1 B_ACCESS_TOKEN=B1 PERSONAL_ACCESS_T
   SANDBOX_TOKEN_VARS="A_ACCESS_TOKEN B_ACCESS_TOKEN" SANDBOX_BROKER="$broker" \
   "$wrap" orchestrator s "$HOME/code/r" "$HOME/.local/share/claude-children/s/orchestrator" -- \
   env BROKER="$broker" /bin/sh -c "$orchestrator_probe")
+orchestrator_projects=$(jq -c '.projects // "none"' "$HOME/.local/share/claude-children/s/orchestrator/.claude.json")
+host_trust true
+(cd "$HOME/code/r" && A_ACCESS_TOKEN=A1 SANDBOX_TOKEN_VARS=A_ACCESS_TOKEN \
+  "$wrap" orchestrator s "$HOME/code/r" "$HOME/.local/share/claude-children/s/orchestrator" -- /bin/true)
+check "orchestrator: no trust when the host does not trust the checkout" "$orchestrator_projects" '"none"'
+check "orchestrator: trusts the checkout when the host does" \
+  "$(jq -c .projects "$HOME/.local/share/claude-children/s/orchestrator/.claude.json")" \
+  "$(jq -nc --arg r "$HOME/code/r" '{($r): {hasTrustDialogAccepted: true}}')"
 for want in store=yes other_scope=no own_trigger=yes other_trigger=yesno checkout=yesno git_store=yesno \
   working_tree=no git_config=yesnoyes bd_hooks=nono worktrees=no "tokens=A1 B1 A1 " "broker=broker: this orchestrator owns only scope s"; do
   check "orchestrator: ${want%%=*}" "$(grep -x "${want%%=*}=.*" <<<"$out" || true)" "$want"

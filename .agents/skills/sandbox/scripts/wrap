@@ -17,7 +17,7 @@ bwrap=$(command -v bwrap || echo "$HOME/.nix-profile/bin/bwrap")
   || { echo "TIOCSTI is on, so a wrapped command could type into its terminal: set sysctl dev.tty.legacy_tiocsti=0" >&2; exit 1; }
 uid=$(id -u)
 declare -A passed=()
-token_names=() proxied=()
+token_names=() proxied=() trust_paths=()
 args=(
   --ro-bind / /
   --dev /dev
@@ -60,6 +60,17 @@ seed() {
   fi
 }
 
+onboarding=$(cat <<'EOF'
+. as $host
+| ($base[0] | if type == "object" then . else {} end)
+  + ($host | {hasCompletedOnboarding, lastOnboardingVersion, remoteDialogSeen} | with_entries(select(.value != null)))
+| if ($ARGS.positional | length) > 0
+    and (try $host.projects[$ARGS.positional[0]].hasTrustDialogAccepted catch null) == true
+  then reduce $ARGS.positional[] as $path (.; .projects[$path].hasTrustDialogAccepted = true)
+  else . end
+EOF
+)
+
 onboard() {
   local target="$1/.claude.json" base=/dev/null copy
   [ -f "$HOME/.claude.json" ] || return 0
@@ -69,9 +80,8 @@ onboard() {
     return 0
   fi
   copy=$(mktemp "$(dirname "$1")/.claude.json.XXXXXX") || return 0
-  if timeout 5 jq -s '(.[1] | if type == "object" then . else {} end)
-      + (.[0] | {hasCompletedOnboarding, lastOnboardingVersion, remoteDialogSeen}
-        | with_entries(select(.value != null)))' "$HOME/.claude.json" "$base" >"$copy" 2>/dev/null; then
+  if timeout 5 jq --slurpfile base "$base" "$onboarding" --args "${trust_paths[@]}" <"$HOME/.claude.json" >"$copy" 2>/dev/null \
+    && [ -s "$copy" ]; then
     mv -fT "$copy" "$target" || rm -f "$copy"
   else
     rm -f "$copy"
@@ -265,6 +275,7 @@ child() {
     store_binds "${checked[@]:i:3}"
   done
   network
+  trust_paths=("$(dirname "${checked[1]}")" "${checked[0]}")
   launch "${checked[0]}" "$@"
 }
 
@@ -312,6 +323,7 @@ orchestrator() {
     args+=(--bind "$run_dir/broker.socket" /tmp/.broker.socket --setenv ORCHESTRATOR_BROKER /tmp/.broker.socket)
   fi
   network
+  trust_paths=("$checkout")
   launch "$checkout" "$@"
 }
 
