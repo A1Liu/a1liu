@@ -6,15 +6,15 @@ usage() {
 usage: child <scope> <command>, where <child> is orchestrator or a repo's main checkout;
 link, trust and stop also take a window name
   start orchestrator <prompt file>
-  start [<sandbox>] <repo dir> <task id> <prompt file>
+  start --sandbox [<access>] | --no-sandbox <repo dir> <task id> <prompt file>
                                  start the repo's child on branch <task id>
   handoff <repo dir> <prompt file>
                                  give the repo's running child its next task
-  resume [<sandbox>] <child> [<session id>]
-                                 by default, the session last recorded for it
+  resume [<access>] <child> [<session id>]
+                                 by default, the session last recorded for it,
+                                 in the sandbox only if it ran in one
   link|trust|stop <child>
-<sandbox>, for a repo's child only:
-  --sandbox                      run it in the sandbox skill's wrap; off by default
+--sandbox runs a repo's child in the sandbox skill's wrap. <access>, for a sandboxed child:
   --hosts '<host>...'            the hosts it reaches, or *; by default the wrap's list
   --token-var <NAME>             its GitHub token variable; by default per repo owner
 EOF
@@ -359,6 +359,15 @@ resume() {
     [ -n "$id" ] || { echo "no session recorded for $who: pass its id" >&2; exit 1; }
   fi
   [[ "$id" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $id" >&2; exit 1; }
+  if [ "$name" = "$orchestrator" ]; then :
+  elif has_transcript "$(jail_dir)/projects" "$id"; then
+    want_sandbox=on
+  elif has_transcript "$HOME/.claude/projects" "$id"; then
+    [ -z "$want_hosts$want_token" ] || { echo "session $id ran outside the sandbox: drop --hosts and --token-var" >&2; exit 1; }
+  else
+    echo "no transcript of session $id, so its sandbox is unknown" >&2
+    exit 1
+  fi
   admit
   absent
   ! live "$id" "$jail" || { echo "session $id is still running in another window: stop that window first" >&2; exit 1; }
@@ -369,13 +378,6 @@ resume() {
     if [ -n "$from" ] && of_repo "$from"; then run=$from; else run=$(worktree); fi
   fi
   [ -d "$run" ] || { echo "no worktree $run" >&2; exit 1; }
-  if [ -n "$jail" ] && has_transcript "$HOME/.claude/projects" "$id"; then
-    echo "session $id ran outside the sandbox: resume it without --sandbox" >&2
-    exit 1
-  elif [ -z "$jail" ] && has_transcript "$(jail_dir)/projects" "$id"; then
-    echo "session $id ran in the sandbox: resume it with --sandbox" >&2
-    exit 1
-  fi
   record "$id"
   launch resume "$run" "$id" "" "$jail"
 }
@@ -436,10 +438,14 @@ stop() {
 command="${1:-}"
 [ $# -ge 1 ] || usage
 shift
-want_sandbox="" want_hosts="" want_token="" picked=""
+want_sandbox="" want_hosts="" want_token="" picked="" chosen=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --sandbox) want_sandbox=on ;;
+    --sandbox|--no-sandbox)
+      [ -z "$chosen" ] || { echo "pass one of --sandbox and --no-sandbox" >&2; exit 1; }
+      chosen=1
+      [ "$1" = --no-sandbox ] || want_sandbox=on
+      ;;
     --hosts) [ $# -ge 2 ] && [ -n "$2" ] || usage; want_hosts=$2; shift ;;
     --token-var) [ $# -ge 2 ] && [ -n "$2" ] || usage; want_token=$2; shift ;;
     *) break ;;
@@ -448,11 +454,16 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -z "$picked" ] || [ "$command" = start ] || [ "$command" = resume ] || usage
-[ -n "$want_sandbox" ] || [ -z "$want_hosts$want_token" ] || { echo "--hosts and --token-var need --sandbox" >&2; exit 1; }
 [ $# -ge 1 ] || usage
 resolve "$1"
 shift
 [ -z "$picked" ] || [ "$name" != "$orchestrator" ] || { echo "the orchestrator runs outside the sandbox: drop the sandbox options" >&2; exit 1; }
+if [ "$command" = resume ]; then
+  [ -z "$chosen" ] || { echo "resume takes the sandbox its session ran in: drop --sandbox and --no-sandbox" >&2; exit 1; }
+elif [ "$command" = start ] && [ "$name" != "$orchestrator" ]; then
+  [ -n "$chosen" ] || { echo "pick --sandbox or --no-sandbox for the child" >&2; exit 1; }
+  [ -n "$want_sandbox" ] || [ -z "$want_hosts$want_token" ] || { echo "--hosts and --token-var need --sandbox" >&2; exit 1; }
+fi
 case "$command" in
   start)
     if [ "$name" = "$orchestrator" ]; then

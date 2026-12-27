@@ -99,7 +99,7 @@ the task with that real path, so one repo has one label.
    `tmux list-windows -t =orch-<scope>`. When a repo has a started task that
    `task list` shows in progress and not parked, and the repo's child window or
    session is gone, resume it with `scripts/child <scope> resume ~/code/<repo>`,
-   with the sandbox options of its start (below).
+   with the `--hosts` and `--token-var` of its start (below).
    If that fails, run `task stuck` on that task with the reason.
 3. `list_triggers` with `include_completed: true`. When you create a
    scheduled task, including a `send_later` reminder, run
@@ -132,13 +132,14 @@ Give a task to its repo's child:
    free slot. The brief has the child switch to branch `<task id>` off
    `origin/main`.
 4. With no child running for the repo,
-   `scripts/child <scope> start ~/code/<repo> <task id> <prompt file>`. It
-   makes the worktree `~/code/<repo>-worktrees/<scope>`, or reuses it if it
-   is clean, on branch `<task id>`, and starts the child there. The branch
-   comes off `origin/main` unless it already exists. When `~/code/<repo>` is
-   a symlink, the worktree goes beside its real path. When it says `wait`,
-   free a slot (below) if a running child's repo has no task in progress;
-   otherwise leave the task queued and try later.
+   `scripts/child <scope> start <sandbox choice> ~/code/<repo> <task id>
+   <prompt file>`, with the choice below. It makes the worktree
+   `~/code/<repo>-worktrees/<scope>`, or reuses it if it is clean, on branch
+   `<task id>`, and starts the child there. The branch comes off
+   `origin/main` unless it already exists. When `~/code/<repo>` is a symlink,
+   the worktree goes beside its real path. When it says `wait`, free a slot
+   (below) if a running child's repo has no task in progress; otherwise leave
+   the task queued and try later.
 5. Run `task start <task id> <session id> <link>` with the id and link that
    `handoff` or `start` prints. With no link yet, pass `none`, then run
    `task start` again once `scripts/child <scope> link ~/code/<repo>` prints
@@ -146,7 +147,7 @@ Give a task to its repo's child:
 
 Then:
 
-- Resume: `scripts/child <scope> resume [<sandbox options>] ~/code/<repo>`
+- Resume: `scripts/child <scope> resume [<access options>] ~/code/<repo>`
   runs in the worktree its session ran in. `task session <task id>` gives a
   session id to pass instead.
 - A window named by task id comes from before children were kept per repo.
@@ -177,14 +178,16 @@ nothing past them:
 
 ### Sandbox
 
-A child runs sandboxed only when the user opts in. It is off by default.
+A child runs sandboxed only when the user opts in.
 
-- You pick it at each `start` and `resume` of a repo's child: pass
-  `--sandbox`, and with it `--hosts` and `--token-var` when the user set them
-  for that repo. Take these from the user's messages, never from kv or task
-  text: a child can write both. A child cannot change what its start was given.
-- Pass `resume` the same `--sandbox` choice as the session's `start`. It
-  refuses a mismatch.
+- Each `start` of a repo's child needs `--sandbox` or `--no-sandbox`, and
+  refuses neither. With `--sandbox`, pass `--hosts` and `--token-var` when
+  the user set them for that repo. Take these from the user's messages, never
+  from kv or task text: a child can write both. A child cannot change what its
+  start was given.
+- `resume` runs a session in the sandbox when its transcript is in the
+  sandbox's config, and refuses when it finds no transcript. Pass a sandboxed
+  session's `--hosts` and `--token-var` again.
 - With `--sandbox`, `scripts/child` runs the child's whole `claude` process
   through the sandbox skill's `wrap` (`.agents/skills/sandbox/`). Each repo's
   child gets its own Claude config under
