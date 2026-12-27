@@ -61,7 +61,8 @@ seed() {
 }
 
 onboarding=$(cat <<'EOF'
-. as $host
+input as $host
+| if (try input catch null) != null then error("one value") else . end
 | ($base[0] | if type == "object" then . else {} end)
   + ($host | {hasCompletedOnboarding, lastOnboardingVersion, remoteDialogSeen} | with_entries(select(.value != null)))
 | if ($ARGS.positional | length) > 0
@@ -80,7 +81,7 @@ onboard() {
     return 0
   fi
   copy=$(mktemp "$(dirname "$1")/.claude.json.XXXXXX") || return 0
-  if timeout 5 jq --slurpfile base "$base" "$onboarding" --args "${trust_paths[@]}" <"$HOME/.claude.json" >"$copy" 2>/dev/null \
+  if timeout 5 jq -n --slurpfile base "$base" "$onboarding" --args "${trust_paths[@]}" <"$HOME/.claude.json" >"$copy" 2>/dev/null \
     && [ -s "$copy" ]; then
     mv -fT "$copy" "$target" || rm -f "$copy"
   else
