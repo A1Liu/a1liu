@@ -83,6 +83,7 @@ check "start: refuses a task led by another repo" "$(child start "$HOME/code/r" 
 check "start: prints the link" "$(child start "$HOME/code/r" t1 "$root/prompt.md" | tail -1)" \
   "https://claude.ai/code/session_test"
 extra="$HOME/code/o-worktrees/s-for-r"
+[ -f "$HOME/args" ] || { tmux capture-pane -p -t "=orch-s:=r" | grep . >&2 || true; }
 check "start: the extra worktree is on the task's branch" "$(git -C "$extra" branch --show-current)" t1
 check "start: runs in the repo's worktree" "$(head -1 "$HOME/args")" "$HOME/code/r-worktrees/s"
 check "start: adds the extra worktree" "$(grep -A1 -x -- --add-dir "$HOME/args" | tail -1)" "$extra"
