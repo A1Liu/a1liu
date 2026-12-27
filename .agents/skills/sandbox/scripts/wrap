@@ -55,6 +55,18 @@ seed() {
   fi
 }
 
+onboarding=$(cat <<'EOF'
+input as $host
+| if (try input catch null) != null then error("one value") else . end
+| ($base[0] | if type == "object" then . else {} end)
+  + ($host | {hasCompletedOnboarding, lastOnboardingVersion, remoteDialogSeen} | with_entries(select(.value != null)))
+| if ($ARGS.positional | length) > 0
+    and (try $host.projects[$ARGS.positional[0]].hasTrustDialogAccepted catch null) == true
+  then reduce $ARGS.positional[] as $path (.; .projects[$path].hasTrustDialogAccepted = true)
+  else . end
+EOF
+)
+
 onboard() {
   local target="$1/.claude.json" base=/dev/null copy
   [ -f "$HOME/.claude.json" ] || return 0
@@ -64,9 +76,8 @@ onboard() {
     return 0
   fi
   copy=$(mktemp "$(dirname "$1")/.claude.json.XXXXXX") || return 0
-  if timeout 5 jq -s '(.[1] | if type == "object" then . else {} end)
-      + (.[0] | {hasCompletedOnboarding, lastOnboardingVersion, remoteDialogSeen}
-        | with_entries(select(.value != null)))' "$HOME/.claude.json" "$base" >"$copy" 2>/dev/null; then
+  if timeout 5 jq -n --slurpfile base "$base" "$onboarding" --args "${@:2}" <"$HOME/.claude.json" >"$copy" 2>/dev/null \
+    && [ -s "$copy" ]; then
     mv -fT "$copy" "$target" || rm -f "$copy"
   else
     rm -f "$copy"
@@ -181,7 +192,7 @@ child() {
   fi
 
   seed "$config"
-  onboard "$config"
+  onboard "$config" "$repo" "$worktree"
   (
     trap '' INT QUIT TSTP
     trap 'kill "$nap" 2>/dev/null; exit 0' TERM

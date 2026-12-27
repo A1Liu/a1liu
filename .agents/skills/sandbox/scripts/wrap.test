@@ -82,6 +82,28 @@ printf '{"claudeAiOauth":{"accessToken":"OWN","refreshToken":"R2"}}' >"$config/.
 jail /bin/true
 check "child's own login kept" "$(jq -r .claudeAiOauth.accessToken "$config/.credentials.json")" OWN
 
+host_trust() {
+  jq -n --arg r "$HOME/code/r" --arg o "$HOME/code/o" --argjson trusted "$1" \
+    '{hasCompletedOnboarding: true, projects: {($r): {hasTrustDialogAccepted: $trusted, allowedTools: ["x"]},
+      ($o): {hasTrustDialogAccepted: true}, ($r + "-worktrees"): {hasTrustDialogAccepted: true}}}' >"$HOME/.claude.json"
+}
+fresh="$HOME/.local/share/claude-children/s/fresh"
+real_r=$(realpath "$HOME/code/r") real_worktree=$(realpath "$worktree")
+mkdir -p "$fresh"
+printf '{"x": 1, "projects": {"/p": {"y": 2}}}' >"$fresh/.claude.json"
+host_trust false
+(cd "$worktree" && TEST_ACCESS_TOKEN=T1 "$wrap" child "$HOME/code/r" . "$fresh" -- /bin/true)
+check "trust: none when the host does not trust the repo" "$(jq -c '[.x, .projects]' "$fresh/.claude.json")" '[1,{"/p":{"y":2}}]'
+host_trust true
+(cd "$worktree" && TEST_ACCESS_TOKEN=T1 "$wrap" child "$HOME/code/r" . "$fresh" -- /bin/true)
+check "trust: the repo and its worktree only, when the host trusts the repo" "$(jq -c .projects "$fresh/.claude.json")" \
+  "$(jq -nc --arg r "$real_r" --arg w "$real_worktree" '{"/p": {y: 2}, ($r): {hasTrustDialogAccepted: true}, ($w): {hasTrustDialogAccepted: true}}')"
+rm "$fresh/.claude.json"
+{ jq -c . "$HOME/.claude.json"; echo '{}'; } >"$HOME/.claude.json.two" && mv "$HOME/.claude.json.two" "$HOME/.claude.json"
+(cd "$worktree" && TEST_ACCESS_TOKEN=T1 "$wrap" child "$HOME/code/r" . "$fresh" -- /bin/true)
+check "trust: nothing from a host file with two values" "$([ -e "$fresh/.claude.json" ] && echo written || echo none)" none
+printf '{"hasCompletedOnboarding":true,"lastOnboardingVersion":"1","oauthAccount":{"emailAddress":"x"}}' >"$HOME/.claude.json"
+
 TEST_ACCESS_TOKEN=SECRET_IN_ARGV jail /bin/sleep 2 &
 sleep 1
 tree() { echo "$1"; local child; for child in $(pgrep -P "$1"); do tree "$child"; done; }

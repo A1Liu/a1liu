@@ -28,8 +28,10 @@ usage. Inside:
   alone.
 - First run: before each start, `wrap` copies the user's onboarding state and
   whether they saw the Remote Control notice into the config dir's
-  `.claude.json`, and nothing else from the user's. The theme comes
-  from `settings.json`.
+  `.claude.json`. When the user's own `.claude.json` trusts the repo's main
+  checkout, it also marks that checkout and the worktree trusted, so no
+  folder trust prompt appears. It copies nothing else from the user's. The
+  theme comes from `settings.json`.
 - `$HOME` is empty apart from, read-only, the nix profile
   (`~/.nix-profile`, `~/.local/state/nix/profiles`, `~/.config/nix`), the
   user's git config (`~/.gitconfig`, `~/.gitconfig.local`,
