@@ -52,9 +52,8 @@ usage. Inside:
   itself and other tokens in the user's environment stay out.
 - Tasks: when `BEADS_DIR` names a Beads store, it passes in, so bare `bd`
   uses that store. Of the store, only its database (`embeddeddolt`) and its
-  two gate locks are writable. Its `config.yaml`, and new files such as
-  `hooks/`, stay out of reach, since bd outside the sandbox reads or runs
-  them. `child` sets `BEADS_DIR` to the scope's store for every window.
+  two gate locks are writable. A child cannot change `config.yaml` or add
+  files such as `hooks/`, since bd outside the sandbox reads or runs them. `child` sets `BEADS_DIR` to the scope's store for every window.
   Nothing else of `~/.local/share/orchestrator` is in sight.
 - Nix runs installed tools, but cannot evaluate or build: its store and
   database are read-only.

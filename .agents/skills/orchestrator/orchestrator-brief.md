@@ -98,7 +98,8 @@ the task with that real path, so one repo has one label.
 2. `task list`, `ListAgents` and
    `tmux list-windows -t =orch-<scope>`. When a repo has a started task that
    `task list` shows in progress and not parked, and the repo's child window or
-   session is gone, resume it with `scripts/child <scope> resume ~/code/<repo>`.
+   session is gone, resume it with `scripts/child <scope> resume ~/code/<repo>`,
+   with the sandbox options of its start (below).
    If that fails, run `task stuck` on that task with the reason.
 3. `list_triggers` with `include_completed: true`. When you create a
    scheduled task, including a `send_later` reminder, run
@@ -145,9 +146,9 @@ Give a task to its repo's child:
 
 Then:
 
-- Resume: `scripts/child <scope> resume ~/code/<repo>` runs in the worktree
-  its session ran in. `task session <task id>` gives a session id to pass
-  instead.
+- Resume: `scripts/child <scope> resume [<sandbox options>] ~/code/<repo>`
+  runs in the worktree its session ran in. `task session <task id>` gives a
+  session id to pass instead.
 - A window named by task id comes from before children were kept per repo.
   Stop it once its task waits on review, so the repo can get a child of its
   own.
