@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+scripts=$(cd "$(dirname "$0")" && pwd)
+root=$(mktemp -d "${TMPDIR:-/tmp}/child-test.XXXXXX")
+cleanup() {
+  [ ! -S "$root/tmux.sock" ] || "$real_tmux" -S "$root/tmux.sock" kill-server 2>/dev/null || true
+  rm -rf "$root"
+}
+real_tmux=$(command -v tmux)
+trap cleanup EXIT
+
+failures=0
+check() {
+  if [ "$2" = "$3" ]; then
+    echo "ok: $1"
+  else
+    echo "FAIL: $1: expected [$3], got [$2]"
+    failures=$((failures + 1))
+  fi
+}
+
+export HOME="$root/home"
+unset TMUX TMUX_PANE ORCHESTRATOR_BROKER
+mkdir -p "$root/bin" "$root/orchestrator/scripts" "$HOME/.local/bin" "$HOME/.claude/sessions" "$HOME/code" \
+  "$HOME/.local/share/orchestrator/s/.beads"
+echo 'export PERSONAL_ACCESS_TOKEN=stand-in' >"$HOME/.zshrc"
+echo skip_global_compinit=1 >"$HOME/.zshenv"
+printf '[user]\n\tname = T\n\temail = t@example.invalid\n' >"$HOME/.gitconfig"
+printf '#!/bin/sh\nexec %s -S %s "$@"\n' "$real_tmux" "$root/tmux.sock" >"$root/bin/tmux"
+export PATH="$root/bin:$PATH"
+cp "$scripts/child" "$scripts/repo" "$scripts/brief" "$root/orchestrator/scripts/"
+cp "$scripts/../repo-brief.md" "$root/orchestrator/repo-brief.md"
+mkdir -p "$root/sandbox/scripts"
+cat >"$root/sandbox/scripts/wrap" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" >"$HOME/wrap-args"
+while [ "$1" != -- ]; do CLAUDE_CONFIG_DIR=$1; shift; done
+shift
+export CLAUDE_CONFIG_DIR
+exec "$@"
+EOF
+chmod +x "$root/sandbox/scripts/wrap"
+printf '#!/bin/sh\n' >"$root/orchestrator/scripts/admit"
+printf '#!/bin/sh\nshift 3\nexec "$@"\n' >"$root/orchestrator/scripts/capped"
+cat >"$root/orchestrator/scripts/tasks" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+kv="$HOME/kv"
+touch "$kv"
+shift
+case "$1 ${2:-}" in
+  "show "*) labels=$(sed -n "s/^task:$2=//p" "$kv"); [ -n "$labels" ] || exit 1
+    jq -nc --arg id "$2" --arg labels "$labels" '[{id: $id, title: "T", labels: ($labels | split(" "))}]' ;;
+  "kv get") value=$(sed -n "s/^$3=//p" "$kv"); [ -n "$value" ] || { echo "$3 (not set)"; exit 1; }; echo "$value" ;;
+  "kv set") sed -i "/^$3=/d" "$kv"; echo "$3=$4" >>"$kv" ;;
+  "kv clear") sed -i "/^$3=/d" "$kv" ;;
+  "kv list") echo "{}" ;;
+  *) exit 1 ;;
+esac
+EOF
+cat >"$HOME/.local/bin/claude" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$PWD" "$@" >"$HOME/args"
+mkdir -p "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions"
+echo '{"sessionId": "s", "bridgeSessionId": "session_test"}' >"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$$.json"
+while read -r line; do [ "$line" != /exit ] || exit 0; done
+EOF
+chmod +x "$root/bin/tmux" "$root/orchestrator/scripts/"* "$HOME/.local/bin/claude"
+
+for repo in r o; do
+  git init -q -b main "$HOME/code/$repo.origin"
+  git -C "$HOME/code/$repo.origin" commit -q --allow-empty -m init
+  git clone -q "$HOME/code/$repo.origin" "$HOME/code/$repo"
+done
+echo "task:t1=repo:r repo:o" >"$HOME/kv"
+echo "task:t2=repo:r" >>"$HOME/kv"
+echo "task:t3=repo:o repo:r" >>"$HOME/kv"
+echo brief >"$root/prompt.md"
+child() { "$root/orchestrator/scripts/child" s "$@" 2>&1; }
+
+check "start: refuses a task led by another repo" "$(child start "$HOME/code/r" t3 "$root/prompt.md")" \
+  "task t3 starts in its first repo: start it with ~/code/o"
+check "start: prints the link" "$(child start "$HOME/code/r" t1 "$root/prompt.md" | tail -1)" \
+  "https://claude.ai/code/session_test"
+extra="$HOME/code/o-worktrees/s+r"
+[ -f "$HOME/args" ] || { tmux capture-pane -p -t "=orch-s:=r" | grep . >&2 || true; }
+check "start: the extra worktree is on the task's branch" "$(git -C "$extra" branch --show-current)" t1
+check "start: runs in the repo's worktree" "$(head -1 "$HOME/args")" "$HOME/code/r-worktrees/s"
+check "start: adds the extra worktree" "$(grep -A1 -x -- --add-dir "$HOME/args" | tail -1)" "$extra"
+check "start: records the extra repo" "$("$root/orchestrator/scripts/tasks" s kv get also:r)" o
+check "handoff: refuses a task with several repos" "$(child handoff "$HOME/code/r" t1 "$root/prompt.md")" \
+  "task t1 is for r o rather than r alone: stop this child, then start one for the task"
+check "handoff: refuses while the child carries another repo" "$(child handoff "$HOME/code/r" t2 "$root/prompt.md")" \
+  "this child also carries o: stop it, then start one for task t2"
+check "stop" "$(child stop "$HOME/code/r")" "stopped r"
+rm "$HOME/args"
+check "resume: prints the link" "$(child resume "$HOME/code/r" | tail -1)" "https://claude.ai/code/session_test"
+check "resume: adds the extra worktree again" "$(grep -A1 -x -- --add-dir "$HOME/args" | tail -1)" "$extra"
+child stop "$HOME/code/r" >/dev/null
+git -C "$HOME/code/r-worktrees/s" switch -q --detach
+touch "$extra/dirty"
+check "start: checks every worktree before switching any" \
+  "$(child start "$HOME/code/r" t1 "$root/prompt.md" | tail -1) $(git -C "$HOME/code/r-worktrees/s" branch --show-current)" \
+  "worktree $extra has uncommitted changes: commit or drop them first "
+rm "$extra/dirty"
+child start "$HOME/code/r" t2 "$root/prompt.md" >/dev/null
+check "start: one repo, no extra" "$(grep -c -x -- --add-dir "$HOME/args" || true)" 0
+check "start: forgets the extra repo" "$("$root/orchestrator/scripts/tasks" s kv get also:r || true)" "also:r (not set)"
+child stop "$HOME/code/r" >/dev/null
+
+git -C "$HOME/code/r-worktrees/s" switch -q --detach
+"$root/orchestrator/scripts/tasks" s kv set sandbox on
+check "sandboxed: prints the link" "$(child start "$HOME/code/r" t1 "$root/prompt.md" | tail -1)" "https://claude.ai/code/session_test"
+check "sandboxed: wrap binds the extra worktree" "$(grep -A2 -x -- --also "$HOME/wrap-args" | tr '\n' ' ')" \
+  "--also $HOME/code/o $extra "
+check "sandboxed: claude adds it" "$(grep -A1 -x -- --add-dir "$HOME/args" | tail -1)" "$extra"
+child stop "$HOME/code/r" >/dev/null
+"$root/orchestrator/scripts/tasks" s kv clear sandbox
+
+prompt=$(echo "done when X" | "$root/orchestrator/scripts/brief" s t1 orch)
+check "brief: names the extra repo" "$(grep -c 'The task also covers .o.' "$prompt")" 1
+check "brief: one repo, no extra line" "$(echo "done when X" | "$root/orchestrator/scripts/brief" s t2 orch | xargs grep -c 'also covers' || true)" 0
+
+[ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
+echo "all passed"

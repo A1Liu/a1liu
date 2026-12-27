@@ -24,16 +24,15 @@ runs from the repo's main checkout, even when you run `spawn` from a worktree.
    fills in the brief, and starts the session in window `orchestrator` of tmux
    session `orch-<scope>`. Pass `<repo>`, the repo's path under `~/code` such
    as `foo` or `repos/foo`, to limit it to tasks for that repo.
-3. It prints the session id and the claude.ai link. Give the user the link.
-   If it refuses, follow what it says, or tell the user.
+3. Give the user the claude.ai link it prints. If it refuses, follow what it
+   says, or tell the user.
 
 ## Resume one
 
 When `link` says Claude exited, or the window is gone:
 
 1. `scripts/child <scope> stop orchestrator`, if the window still exists.
-2. `scripts/child <scope> resume orchestrator`. It resumes the session id in
-   `scripts/tasks <scope> kv get orchestrator-session`.
+2. `scripts/child <scope> resume orchestrator`.
 
 ## Hand it a task
 

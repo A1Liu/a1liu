@@ -91,6 +91,16 @@ describe("next", () => {
     expect(next(all, [])).toEqual(["t02\tbar", "t01\tfoo"]);
   });
 
+  test("a waiting task with several repos holds them from later tasks", () => {
+    const all = [
+      task("t01", { labels: ["repo:foo"], status: "in_progress" }),
+      task("t02", { labels: ["repo:foo", "repo:bar"], priority: 1 }),
+      task("t03", { labels: ["repo:bar"], priority: 2 }),
+      task("t04", { labels: ["repo:bar"], priority: 0 }),
+    ];
+    expect(next(all, [])).toEqual(["t04\tbar"]);
+  });
+
   test("a task that waits on the user leaves its repo free", () => {
     const all = [
       task("t01", { labels: ["repo:foo", "needs-user"], status: "in_progress" }),
@@ -123,7 +133,43 @@ describe("next", () => {
   });
 });
 
+describe("next with several repos", () => {
+  test("a task takes every repo it carries", () => {
+    const all = [
+      task("t01", { labels: ["repo:foo", "repo:bar"] }),
+      task("t02", { labels: ["repo:bar"] }),
+      task("t03", { labels: ["repo:baz"] }),
+    ];
+    expect(next(all, [])).toEqual(["t01\tbar\tfoo", "t03\tbaz"]);
+  });
+
+  test("waits until none of its repos is busy or missing", () => {
+    const busy = task("t01", { labels: ["repo:foo"], status: "in_progress" });
+    const both = task("t02", { labels: ["repo:foo", "repo:bar"] });
+    const bar = task("t03", { labels: ["repo:bar"] });
+    expect(next([busy, both, bar], [])).toEqual([]);
+    const gone = task("t04", { labels: ["repo:gone", "repo:bar"] });
+    expect(next([gone, bar], [], (r) => r !== "gone")).toEqual(["t03\tbar"]);
+  });
+
+  test("an active task holds all its repos", () => {
+    const all = [
+      task("t01", { labels: ["repo:foo", "repo:bar"], status: "in_progress" }),
+      task("t02", { labels: ["repo:bar"] }),
+      task("t03", { labels: ["repo:baz"] }),
+    ];
+    expect(next(all, [])).toEqual(["t03\tbaz"]);
+  });
+});
+
 describe("list", () => {
+  test("links every repo of a task", () => {
+    const all = [task("t01", { labels: ["repo:foo", "repo:bar"] })];
+    expect(list(all, [], { foo: "https://github.com/o/foo" })).toContain(
+      "- `t01` T01, bar, [foo](https://github.com/o/foo), queued\n"
+    );
+  });
+
   test("renders sections, links and relations", () => {
     const all: Task[] = [
       task("t01", { title: "Ask", labels: ["needs-user"] }),
@@ -571,6 +617,11 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
     const pr = (n: number) => `https://github.com/nycdsa/foo/pull/${n}`;
     const one = cli("todo", "foo", "One").out.trim();
     const two = cli("todo", "foo", "Two").out.trim();
+    const held = cli("todo", "foo", "Held").out.trim();
+    cli("go", one);
+    cli("go", two);
+    cli("review", held, pr(4));
+    cli("hold", held);
     cli("review", one, pr(1));
     cli("review", one, pr(2));
     cli("review", two, pr(3));
@@ -590,6 +641,7 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
     );
     cli("done", one);
     cli("done", two);
+    cli("done", held);
   }, 60_000);
 
   test("next skips a repo whose path is not a directory", () => {
@@ -609,6 +661,58 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
       metadata: { stuck: "-x broke" },
     });
     cli("done", id);
+  }, 60_000);
+
+  test("hold sends a started task back to todo", () => {
+    const id = cli("todo", "foo", "Hold it").out.trim();
+    cli("go", id);
+    cli("start", id, "1234", "https://claude.ai/code/session_H");
+    const pr = "https://github.com/o/foo/pull/9";
+    cli("review", id, pr);
+    cli("stuck", id, "waits on a key");
+    bd("update", id, "--metadata", '{"closed":["#9"]}');
+    expect(cli("hold", id).code).toBe(0);
+    const shown = JSON.parse(bd("show", id, "--json"))[0];
+    expect(shown.status).toBe("open");
+    expect(shown.labels).toContain("todo");
+    expect(shown.labels).not.toContain("needs-user");
+    expect(shown.metadata).toMatchObject({
+      prs: [pr],
+      acceptWhen: { allPrsMerged: true },
+      session_id: "1234",
+    });
+    expect(shown.metadata.stuck).toBeUndefined();
+    expect(shown.metadata.closed).toBeUndefined();
+    expect(cli("list").out).toMatch(/## Todo\n\n(- .*\n)*- `[^`]+` Hold it/);
+    cli("go", id);
+    expect(cli("list").out).toMatch(/## In progress\n\n(- .*\n)*- `[^`]+` Hold it, .*, queued\n/);
+    cli("done", id);
+  }, 60_000);
+
+  test("hold refuses a user task", () => {
+    const id = cli("user", "Pick a color").out.trim();
+    expect(cli("hold", id)).toMatchObject({
+      code: 1,
+      err: `${id} is a user task: it has no go\n`,
+    });
+    cli("done", id);
+  }, 60_000);
+
+  test("also adds a repo to a task", () => {
+    mkdirSync(join(home, "code", "bar"), { recursive: true });
+    const id = cli("todo", "foo", "Span it").out.trim();
+    expect(cli("also", id, "bar").code).toBe(0);
+    const shown = JSON.parse(bd("show", id, "--json"))[0];
+    expect(shown.labels).toEqual(
+      expect.arrayContaining(["repo:foo", "repo:bar"])
+    );
+    const ask = cli("user", "Say yes").out.trim();
+    expect(cli("also", ask, "bar")).toMatchObject({
+      code: 1,
+      err: `${ask} is a user task: it has no repos\n`,
+    });
+    cli("done", id);
+    cli("done", ask);
   }, 60_000);
 
   test("a PR reviewed again becomes the latest", () => {

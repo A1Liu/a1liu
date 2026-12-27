@@ -69,7 +69,7 @@ def checked(args, scope, prompts, spool, pinned):
     if len(args) < 3 or args[0] != scope:
         raise Refused(f"this orchestrator owns only scope {scope}")
     command, target = args[1], args[2]
-    shapes = {"start": (5, 4), "handoff": (4, 3), "resume": (3, None), "link": (3, None), "trust": (3, None), "stop": (3, None)}
+    shapes = {"start": (5, 4), "handoff": (5, 4), "resume": (3, None), "link": (3, None), "trust": (3, None), "stop": (3, None)}
     if command not in shapes:
         raise Refused(f"the broker does not run child {command}")
     if target == "orchestrator" and command != "link":

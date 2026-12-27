@@ -109,6 +109,17 @@ echo "$saved" >"$commondir"
 check "starts once restored" "$(refused)" started
 check "refuses the wrong repo" \
   "$(cd "$worktree" && "$wrap" child "$HOME/code/o" . "$config" -- /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused
+also() { (cd "$worktree" && TEST_ACCESS_TOKEN=T1 "$wrap" child "$HOME/code/r" . "$@"); }
+also_probe="t() { if sh -c \"\$1\" >/dev/null 2>&1; then echo yes; else echo no; fi; }
+echo \$(t 'git -C $HOME/code/o-worktrees/s commit -q --allow-empty -m jail') \$(t 'touch $HOME/code/o/.git/config') \$(t 'test -e $HOME/code/o/private')"
+check "also: writes the other repo's worktree, not its store or checkout" \
+  "$(also --also "$HOME/code/o" "$HOME/code/o-worktrees/s" "$config" -- /bin/sh -c "$also_probe")" "yes no no"
+check "also: refuses the same repo twice" \
+  "$(also --also "$HOME/code/r" "$HOME/code/r-worktrees/x" "$config" -- /bin/true 2>&1 >/dev/null)" "$HOME/code/r is given twice"
+check "also: refuses a worktree of another repo" \
+  "$(also --also "$HOME/code/o" "$HOME/code/r-worktrees/x" "$config" -- /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused
+check "also: refuses a missing worktree" \
+  "$(also --also "$HOME/code/o" "$config" -- /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused
 
 mkdir "$root/www"
 echo served >"$root/www/page"

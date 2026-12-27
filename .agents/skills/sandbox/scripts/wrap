@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-usage: wrap child <repo> <worktree> <config dir> [--] <command> [<arg>]...
+usage: wrap child <repo> <worktree> [--also <repo> <worktree>]... <config dir> [--] <command> [<arg>]...
        wrap orchestrator <scope> <checkout> <config dir> [--] <command> [<arg>]...
 EOF
   exit 2
@@ -211,8 +211,8 @@ launch() {
   )
 }
 
-child() {
-  local repo worktree common gitdir back name
+checked_worktree() {
+  local repo worktree common gitdir back
   repo=$(realpath -e "$1") worktree=$(realpath -e "$2")
   if ! common=$(timeout 5 git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
     || ! gitdir=$(timeout 5 git -C "$worktree" rev-parse --absolute-git-dir); then
@@ -226,7 +226,33 @@ child() {
   back=$(timeout 5 head -c 4096 "$gitdir/gitdir" 2>/dev/null) || back=""
   back=$(realpath -m -- "${back:-/}")
   [ "$back" = "$worktree/.git" ] || { echo "$gitdir belongs to another worktree than $2" >&2; exit 1; }
+  [ -z "${stores[$common]:-}" ] || { echo "$1 is given twice" >&2; exit 1; }
+  stores[$common]=1
+  checked+=("$worktree" "$common" "$gitdir")
+}
+
+store_binds() {
+  local worktree="$1" common="$2" gitdir="$3" name
+  bind --bind "$worktree"
+  bind --bind "$common"
+  mkdir -p "$common/hooks" "$common/info" "$common/modules"
+  for name in config HEAD hooks info modules worktrees; do
+    bind --ro-bind "$common/$name"
+  done
+  bind --bind "$gitdir"
+}
+
+child() {
+  local i
+  declare -A stores=()
+  local checked=()
+  checked_worktree "$1" "$2"
   shift 2
+  while [ "${1:-}" = --also ]; do
+    [ $# -ge 3 ] || usage
+    checked_worktree "$2" "$3"
+    shift 3
+  done
   [ "${2:-}" != -- ] || set -- "$1" "${@:3}"
   [ $# -ge 2 ] || usage
   read -ra token_names <<<"${SANDBOX_TOKEN_VAR-PERSONAL_ACCESS_TOKEN}"
@@ -235,15 +261,11 @@ child() {
   prepare "$1" "$2"
   shift
 
-  bind --bind "$worktree"
-  bind --bind "$common"
-  mkdir -p "$common/hooks" "$common/info" "$common/modules"
-  for name in config HEAD hooks info modules worktrees; do
-    bind --ro-bind "$common/$name"
+  for ((i = 0; i < ${#checked[@]}; i += 3)); do
+    store_binds "${checked[@]:i:3}"
   done
-  bind --bind "$gitdir"
   network
-  launch "$worktree" "$@"
+  launch "${checked[0]}" "$@"
 }
 
 orchestrator() {

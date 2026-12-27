@@ -7,9 +7,10 @@ usage: child <scope> <command>, where <child> is orchestrator or a repo's main c
 link, trust and stop also take a window name
   start orchestrator <prompt file>
   start <repo dir> <task id> <prompt file>
-                                 start the repo's child on branch <task id>
-  handoff <repo dir> <prompt file>
-                                 give the repo's running child its next task
+                                 start the repo's child on branch <task id>, with a
+                                 worktree for each other repo of the task
+  handoff <repo dir> <task id> <prompt file>
+                                 give the repo's running child its next one-repo task
   resume <child> [<session id>]  by default, the session last recorded for it
   link|trust|stop <child>
 EOF
@@ -158,13 +159,18 @@ else
   set -- --session-id "$CHILD_ID" "$(cat "$CHILD_PROMPT")"
 fi
 claude=("$HOME/.local/bin/claude")
+wrap_also=() add_dirs=()
+for repo worktree in ${=CHILD_ALSO}; do
+  wrap_also+=(--also "$repo" "$worktree")
+  add_dirs+=(--add-dir "$worktree")
+done
 if [ -n "$CHILD_JAIL" ] && [ -n "$CHILD_SCOPE" ]; then
   claude=(env "SANDBOX_TOKEN_VARS=$CHILD_TOKEN_VAR" "SANDBOX_BROKER=$CHILD_BROKER" "$CHILD_WRAP" orchestrator "$CHILD_SCOPE" "$CHILD_REPO" "$CHILD_JAIL" -- "${claude[@]}")
 elif [ -n "$CHILD_JAIL" ]; then
-  claude=(env "SANDBOX_HOSTS=$CHILD_HOSTS" "SANDBOX_TOKEN_VAR=$CHILD_TOKEN_VAR" "$CHILD_WRAP" child "$CHILD_REPO" "$PWD" "$CHILD_JAIL" -- "${claude[@]}")
+  claude=(env "SANDBOX_HOSTS=$CHILD_HOSTS" "SANDBOX_TOKEN_VAR=$CHILD_TOKEN_VAR" "$CHILD_WRAP" child "$CHILD_REPO" "$PWD" "${wrap_also[@]}" "$CHILD_JAIL" -- "${claude[@]}")
 fi
 [ -z "$CHILD_MEMORY" ] || claude=("$CHILD_CAPPED" "$CHILD_MEMORY" "$CHILD_TASKS" -- "${claude[@]}")
-"${claude[@]}" --remote-control "$CHILD_NAME" --permission-mode auto "$@"
+"${claude[@]}" --remote-control "$CHILD_NAME" --permission-mode auto "${add_dirs[@]}" "$@"
 exec zsh
 EOS
 )
@@ -227,7 +233,7 @@ orchestrator_tokens() {
 
 token_var() {
   local url repo owner var
-  url=$(git -C "$dir" config --get remote.origin.url) || url=""
+  url=$(git -C "$1" config --get remote.origin.url) || url=""
   repo=$(tr '[:upper:]' '[:lower:]' <<<"$url" | sed -E 's#^[a-z+]+://([^/@]*@)?[^/]+/##; s#^([^/@:]+@)?[^:/]+:##; s#/+$##; s#\.git$##')
   [[ "$repo" =~ ^[a-z0-9._-]+/[a-z0-9._-]+$ ]] || repo=""
   owner=${repo%%/*}
@@ -258,7 +264,7 @@ admit() {
   fi
   jail=$(sandbox) || exit 1
   if [ -n "$jail" ] && [ "$name" != "$orchestrator" ]; then
-    token=$(token_var)
+    token=$(token_var "$dir")
   elif [ -n "$jail" ]; then
     token=$(orchestrator_tokens)
   fi
@@ -277,7 +283,98 @@ worktree() {
 }
 
 has_branch() {
-  git -C "$dir" show-ref -q --verify "refs/heads/$1"
+  git -C "$1" show-ref -q --verify "refs/heads/$2"
+}
+
+task_repos() {
+  local task
+  task=$("$here/tasks" "$scope" show "$1" --json 2>/dev/null | jq -c 'if type == "array" then .[0] // empty else . end') \
+    && [ -n "$task" ] || { echo "no task $1" >&2; exit 1; }
+  jq -r '.labels[]? | select(startswith("repo:")) | ltrimstr("repo:")' <<<"$task"
+}
+
+also_dirs=() also_runs=() also_labels=()
+
+add_repo() {
+  local path repo real run
+  path=$("$here/repo" dir "$1") || exit 1
+  repo=$("$here/repo" name "$path") || exit 1
+  real=$(realpath -e "$path")
+  [ "$(git -C "$real" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$real/.git" ] \
+    || { echo "not a repo's main checkout: $path" >&2; exit 1; }
+  [ "$real" != "$dir" ] && [[ " ${also_dirs[*]} " != *" $real "* ]] || { echo "$1 is listed twice" >&2; exit 1; }
+  run="$real-worktrees/$scope+${label//\//+}"
+  [[ "$run" != *[[:space:]]* ]] || { echo "$real has whitespace in its path" >&2; exit 1; }
+  also_labels+=("$repo") also_dirs+=("$real") also_runs+=("$run")
+}
+
+recorded_also() {
+  local value extra
+  if ! value=$("$here/tasks" "$scope" kv get "also:$label" 2>&1); then
+    [ "$value" = "also:$label (not set)" ] && return 0
+    echo "cannot read kv also:$label: $value" >&2
+    exit 1
+  fi
+  read -ra value <<<"$value"
+  for extra in "${value[@]}"; do
+    add_repo "$extra"
+  done
+}
+
+also_env() {
+  local i out=()
+  for i in "${!also_dirs[@]}"; do
+    out+=("${also_dirs[$i]}" "${also_runs[$i]}")
+  done
+  echo "${out[*]}"
+}
+
+extras() {
+  local repos extra
+  repos=$(task_repos "$1") || exit 1
+  [ -n "$repos" ] || { echo "task $1 has no repo" >&2; exit 1; }
+  [ "$(head -1 <<<"$repos")" = "$label" ] \
+    || { echo "task $1 starts in its first repo: start it with ~/code/$(head -1 <<<"$repos")" >&2; exit 1; }
+  while IFS= read -r extra; do
+    add_repo "$extra"
+  done < <(tail -n +2 <<<"$repos")
+}
+
+clean() {
+  local repo="$1" run="$2" changes
+  [ -e "$run" ] || return 0
+  of_repo "$run" "$repo" || { echo "$run is not a worktree of $repo" >&2; exit 1; }
+  changes=$(timeout 10 git -C "$run" -c core.fsmonitor=false status --porcelain --ignore-submodules=all) \
+    || { echo "cannot read the status of worktree $run" >&2; exit 1; }
+  [ -z "$changes" ] \
+    || { echo "worktree $run has uncommitted changes: commit or drop them first" >&2; exit 1; }
+}
+
+checkout() {
+  local repo="$1" run="$2" branch="$3"
+  timeout 60 git -C "$repo" -c core.hooksPath=/dev/null fetch -q origin main
+  if [ ! -e "$run" ] && has_branch "$repo" "$branch"; then
+    git -C "$repo" -c core.hooksPath=/dev/null worktree add -q "$run" "$branch"
+  elif [ ! -e "$run" ]; then
+    git -C "$repo" -c core.hooksPath=/dev/null worktree add -q --no-track "$run" -b "$branch" origin/main
+  else
+    if has_branch "$repo" "$branch"; then
+      timeout 30 git -C "$run" -c core.hooksPath=/dev/null -c core.fsmonitor=false switch -q "$branch"
+    else
+      timeout 30 git -C "$run" -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+        switch -q --no-track -c "$branch" origin/main
+    fi
+  fi
+}
+
+same_token() {
+  local repo other
+  [ -n "$jail" ] || return 0
+  for repo in "${also_dirs[@]}"; do
+    other=$(token_var "$repo") || exit 1
+    [ "$other" = "$token" ] \
+      || { echo "$repo needs another GitHub token than $dir: give each its own task" >&2; exit 1; }
+  done
 }
 
 jail_dir() {
@@ -315,7 +412,7 @@ live() {
 }
 
 of_repo() {
-  [ -d "$1" ] && [ "$(timeout 5 git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$dir/.git" ]
+  [ -d "$1" ] && [ "$(timeout 5 git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "${2:-$dir}/.git" ]
 }
 
 session_dir() {
@@ -350,36 +447,36 @@ launch() {
     -e "CHILD_JAIL=$jail" -e "CHILD_REPO=$dir" -e "CHILD_WRAP=$here/../../sandbox/scripts/wrap" \
     -e "CHILD_MEMORY=$memory" -e "CHILD_TASKS=$tasks" -e "CHILD_CAPPED=$here/capped" -e "CHILD_HOSTS=$hosts" -e "CHILD_TOKEN_VAR=$token" \
     -e "CHILD_SCOPE=$([ "$name" != "$orchestrator" ] || echo "$scope")" -e "CHILD_BROKER=$here/broker" \
+    -e "CHILD_ALSO=$(also_env)" \
     zsh -ic "$run_claude" 9>&-
   [ -z "$jail" ] || tmux set-option -w -t "$(target "$name")" @claude_home "$jail"
   link "$name"
 }
 
 start() {
-  local id run="$dir" branch="$1" prompt="$2" changes
+  local id run="$dir" branch="$1" prompt="$2" i
   [ -r "$prompt" ] || { echo "no prompt file $prompt" >&2; exit 1; }
+  if [ "$name" != "$orchestrator" ]; then
+    [[ "$branch" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad task id: $branch" >&2; exit 1; }
+    extras "$branch"
+  fi
   admit
   absent
   if [ "$name" != "$orchestrator" ]; then
-    [[ "$branch" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad task id: $branch" >&2; exit 1; }
+    same_token
     run=$(worktree)
-    git -C "$dir" -c core.hooksPath=/dev/null fetch -q origin main
-    if [ ! -e "$run" ] && has_branch "$branch"; then
-      git -C "$dir" -c core.hooksPath=/dev/null worktree add -q "$run" "$branch"
-    elif [ ! -e "$run" ]; then
-      git -C "$dir" -c core.hooksPath=/dev/null worktree add -q --no-track "$run" -b "$branch" origin/main
+    clean "$dir" "$run"
+    for i in "${!also_dirs[@]}"; do
+      clean "${also_dirs[$i]}" "${also_runs[$i]}"
+    done
+    checkout "$dir" "$run" "$branch"
+    for i in "${!also_dirs[@]}"; do
+      checkout "${also_dirs[$i]}" "${also_runs[$i]}" "$branch"
+    done
+    if [ ${#also_labels[@]} -gt 0 ]; then
+      "$here/tasks" "$scope" kv set "also:$label" "${also_labels[*]}" >/dev/null
     else
-      of_repo "$run" || { echo "$run is not a worktree of $dir" >&2; exit 1; }
-      changes=$(timeout 10 git -C "$run" -c core.fsmonitor=false status --porcelain --ignore-submodules=all) \
-        || { echo "cannot read the status of worktree $run" >&2; exit 1; }
-      [ -z "$changes" ] \
-        || { echo "worktree $run has uncommitted changes: commit or drop them first" >&2; exit 1; }
-      if has_branch "$branch"; then
-        timeout 30 git -C "$run" -c core.hooksPath=/dev/null -c core.fsmonitor=false switch -q "$branch"
-      else
-        timeout 30 git -C "$run" -c core.hooksPath=/dev/null -c core.fsmonitor=false \
-          switch -q --no-track -c "$branch" origin/main
-      fi
+      "$here/tasks" "$scope" kv clear "also:$label" >/dev/null 2>&1 || true
     fi
   fi
   id=$(cat /proc/sys/kernel/random/uuid)
@@ -389,8 +486,17 @@ start() {
 }
 
 handoff() {
-  local file id buffer="child-handoff-$$"
+  local file id buffer="child-handoff-$$" repos
   [ "$name" != "$orchestrator" ] || usage
+  [[ "$1" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad task id: $1" >&2; exit 1; }
+  repos=$(task_repos "$1") || exit 1
+  [ -n "$repos" ] || { echo "task $1 has no repo" >&2; exit 1; }
+  [ "$repos" = "$label" ] \
+    || { echo "task $1 is for $(tr '\n' ' ' <<<"$repos")rather than $label alone: stop this child, then start one for the task" >&2; exit 1; }
+  recorded_also
+  [ ${#also_labels[@]} -eq 0 ] \
+    || { echo "this child also carries ${also_labels[*]}: stop it, then start one for task $1" >&2; exit 1; }
+  shift
   [ -r "$1" ] || { echo "no prompt file $1" >&2; exit 1; }
   exists "$name" || { echo "no window $name: start the child instead" >&2; exit 1; }
   ! exited "$name" || { echo "claude exited in window $name: stop it, then resume it" >&2; exit 1; }
@@ -411,7 +517,7 @@ handoff() {
 }
 
 resume() {
-  local run="$dir" id="${1:-}" from
+  local run="$dir" id="${1:-}" from i
   if [ -z "$id" ]; then
     id=$("$here/tasks" "$scope" kv get "$key" 2>/dev/null) || id=""
     [ -n "$id" ] || { echo "no session recorded for $who: pass its id" >&2; exit 1; }
@@ -420,6 +526,13 @@ resume() {
   admit
   absent
   ! live "$id" "$jail" || { echo "session $id is still running in another window: stop that window first" >&2; exit 1; }
+  if [ "$name" != "$orchestrator" ]; then
+    recorded_also
+    same_token
+    for i in "${!also_runs[@]}"; do
+      of_repo "${also_runs[$i]}" "${also_dirs[$i]}" || { echo "no worktree ${also_runs[$i]} of ${also_dirs[$i]}" >&2; exit 1; }
+    done
+  fi
   if [ -n "$jail" ] && [ "$name" != "$orchestrator" ]; then
     run=$(worktree)
   elif [ "$name" != "$orchestrator" ]; then
@@ -505,7 +618,7 @@ case "$command" in
       start "$1" "$2"
     fi
     ;;
-  handoff) [ $# -eq 1 ] || usage; handoff "$1" ;;
+  handoff) [ $# -eq 2 ] || usage; handoff "$@" ;;
   resume) [ $# -le 1 ] || usage; resume "$@" ;;
   link) [ $# -eq 0 ] || usage; exists "$name" || { echo "no window $name" >&2; exit 1; }; link "$name" ;;
   trust) [ $# -eq 0 ] || usage; trust "$name" ;;
