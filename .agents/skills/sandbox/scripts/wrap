@@ -90,7 +90,7 @@ cleanup() {
 }
 
 child() {
-  local repo worktree config cache common gitdir back command real target token name var kept allowed proxied=()
+  local repo worktree config cache common gitdir back command real target token name var kept allowed bun proxied=()
   repo=$(realpath -e "$1") worktree=$(realpath -e "$2") config=$(realpath -m "$3")
   if ! common=$(timeout 5 git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
     || ! gitdir=$(timeout 5 git -C "$worktree" rev-parse --absolute-git-dir); then
@@ -175,7 +175,9 @@ child() {
     trap cleanup EXIT
     proxy_dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/sandbox-proxy.XXXXXX")
     read -ra allowed <<<"$hosts"
-    "$here/proxy" serve "$proxy_dir/socket" "${allowed[@]}" </dev/null >/dev/null 2>"$proxy_dir/log" &
+    bun=$(command -v bun) || { echo "no bun: the network proxy runs on bun" >&2; exit 1; }
+    bun=$(readlink -f "$bun")
+    "$bun" --prefer-offline "$here/proxy.ts" serve "$proxy_dir/socket" "${allowed[@]}" </dev/null >/dev/null 2>"$proxy_dir/log" &
     proxy=$!
     for _ in $(seq 50); do
       [ ! -S "$proxy_dir/socket" ] || break
@@ -183,12 +185,12 @@ child() {
       sleep 0.1
     done
     [ -S "$proxy_dir/socket" ] || { echo "the network proxy did not start: $(cat "$proxy_dir/log")" >&2; exit 1; }
-    args+=(--ro-bind "$here/proxy" /tmp/.proxy --bind "$proxy_dir/socket" /tmp/.proxy.socket)
+    args+=(--ro-bind "$bun" /tmp/.bun --ro-bind "$here/proxy.ts" /tmp/.proxy.ts --bind "$proxy_dir/socket" /tmp/.proxy.socket)
     for var in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy; do
       args+=(--setenv "$var" http://127.0.0.1:3128)
     done
     args+=(--setenv NO_PROXY "localhost,127.0.0.1,::1" --setenv no_proxy "localhost,127.0.0.1,::1" --setenv NODE_USE_ENV_PROXY 1)
-    proxied=(/tmp/.proxy run 3128 /tmp/.proxy.socket --)
+    proxied=(/tmp/.bun /tmp/.proxy.ts run 3128 /tmp/.proxy.socket --)
   fi
 
   seed "$config"

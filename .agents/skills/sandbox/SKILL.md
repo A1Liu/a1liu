@@ -55,7 +55,7 @@ usage. Inside:
 - It has its own process, IPC and user namespaces, so it cannot see or signal
   the user's processes.
 - Network: its own namespace, with only loopback, so DNS does not resolve and
-  abstract Unix sockets are its own. `wrap` runs `scripts/proxy` outside, and
+  abstract Unix sockets are its own. `wrap` runs `scripts/proxy.ts` outside on bun, and
   the proxy variables point clients at it through a socket. It tunnels HTTPS
   `CONNECT` to the hosts in `SANDBOX_HOSTS`, split by spaces: a name covers
   its subdomains, on port 443 unless written `<host>:<port>`. It refuses

@@ -188,6 +188,25 @@ kill "$listener" 2>/dev/null || true
 check "* shares the host network" "$(SANDBOX_HOSTS='*' jail curl -s -m 5 "http://127.0.0.1:$port/page")" served
 check "* among hosts refuses to start" "$(SANDBOX_HOSTS='github.com *' jail /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused
 check "a bad host refuses to start" "$(SANDBOX_HOSTS='a:b' jail /bin/true >/dev/null 2>&1 && echo started || echo refused)" refused
+bun --prefer-offline "$(dirname "$wrap")/proxy.ts" serve "$root/proxy.socket" "example.org:$port" "127.0.0.1:$port" 2>/dev/null &
+direct_proxy=$!
+for _ in $(seq 100); do [ ! -S "$root/proxy.socket" ] || break; sleep 0.1; done
+ask() {
+  python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(5)
+s.connect(sys.argv[1])
+s.sendall(b"CONNECT " + sys.argv[2].encode() + b" HTTP/1.1\r\n\r\n")
+print(s.recv(64).split(b"\r\n")[0].decode())' "$root/proxy.socket" "$1"
+}
+check "proxy: a trailing dot" "$(ask "127.0.0.1.:$port")" "HTTP/1.1 200 Connection Established"
+check "proxy: a suffix is not a subdomain" "$(ask "evilexample.org:$port")" "HTTP/1.1 403 Forbidden"
+check "proxy: another spelling of an address" "$(ask "[::ffff:127.0.0.1]:$port")" "HTTP/1.1 403 Forbidden"
+check "proxy: no port" "$(ask "127.0.0.1")" "HTTP/1.1 403 Forbidden"
+check "proxy: userinfo" "$(ask "a@127.0.0.1:$port")" "HTTP/1.1 403 Forbidden"
+kill "$direct_proxy"
+check "proxy: refuses a bad host" "$(bun --prefer-offline "$(dirname "$wrap")/proxy.ts" serve "$root/bad.socket" 'a.com:0' 2>&1)" \
+  'bad host "a.com:0": use <host> or <host>:<port>'
 check "the proxy leaves nothing behind" "$(find "${XDG_RUNTIME_DIR:-/tmp}" -maxdepth 1 -name 'sandbox-proxy.*' 2>/dev/null | sort)" "$proxies"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
