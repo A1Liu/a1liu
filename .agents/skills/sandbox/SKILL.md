@@ -6,7 +6,8 @@ description: Run a whole Claude session in bubblewrap, limited to one git worktr
 # Sandbox
 
 `scripts/wrap child` runs a command, such as `claude`, in bubblewrap for one
-linked worktree of one repo. `scripts/wrap orchestrator` runs an orchestrator
+linked worktree of one repo. Each `--also <repo> <worktree>` adds a linked
+worktree of another repo, with the same rules. `scripts/wrap orchestrator` runs an orchestrator
 for one scope; see the end. `scripts/` is this skill's `scripts/`, at
 `.agents/skills/sandbox/scripts/` in this repo. Run `scripts/wrap` for its
 usage. Inside:

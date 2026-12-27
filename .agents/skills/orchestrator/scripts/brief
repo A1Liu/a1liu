@@ -18,18 +18,20 @@ here=$(cd "$(dirname "$0")" && pwd)
 
 task=$("$here/tasks" "$scope" show "$id" --json | jq -c 'if type == "array" then .[0] // empty else empty end')
 [ -n "$task" ] || { echo "no task $id" >&2; exit 1; }
-repo=$(jq -r '[.labels[]? | select(startswith("repo:"))][0] // "" | ltrimstr("repo:")' <<<"$task")
-[ -n "$repo" ] || { echo "task $id has no repo" >&2; exit 1; }
+repos=$(jq -c '[.labels[]? | select(startswith("repo:")) | ltrimstr("repo:")]' <<<"$task")
+[ "$repos" != "[]" ] || { echo "task $id has no repo" >&2; exit 1; }
 details=$(cat)
 [[ "$details" =~ [^[:space:]] ]] || { echo "no details on stdin: say what done looks like" >&2; exit 1; }
 kv=$("$here/tasks" "$scope" kv list --json)
 
 brief=$(jq -rn --rawfile template "$here/../repo-brief.md" --argjson task "$task" --argjson kv "$kv" \
-  --arg repo "$repo" --arg id "$id" --arg orchestrator "$orchestrator" --arg details "$details" '
-  {"repo": $repo, "task id": $id, "orchestrator name": $orchestrator, "title": $task.title,
+  --argjson repos "$repos" --arg id "$id" --arg orchestrator "$orchestrator" --arg details "$details" '
+  {"repo": $repos[0], "task id": $id, "orchestrator name": $orchestrator, "title": $task.title,
      "what done looks like, links, constraints": $details} as $values
   | ($template | rtrimstr("\n")
       | gsub("<(?<k>repo|task id|orchestrator name|title|what done looks like, links, constraints)>"; $values[.k])),
+    ($repos[1:] | select(length > 0) | map("`\(.)`") | join(", ")
+      | "- The task also covers \(.). Their worktrees, on branch `\($id)`, are added to this session. Open a draft PR in each repo you change, and link them to each other."),
     ($kv | to_entries | map(select(.key | startswith("brief-extra:"))) | sort_by(.key)[]
       | "- \(.value | tostring | gsub("\n"; "\n  "))")') \
 

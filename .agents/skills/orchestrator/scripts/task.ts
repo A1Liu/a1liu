@@ -141,11 +141,12 @@ export function next(
       category(t, blockers) !== "progress" ||
       t.status !== "open" ||
       repos.length === 0 ||
-      repos.some((r) => taken.has(r) || !present(r))
+      repos.some((r) => !present(r))
     )
       continue;
+    const free = repos.every((r) => !taken.has(r));
     repos.forEach((r) => taken.add(r));
-    picked.push(t);
+    if (free) picked.push(t);
   }
   return picked.map((t) => [t.id, ...reposOf(t)].join("\t"));
 }

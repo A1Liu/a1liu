@@ -65,7 +65,7 @@ done
 out=$(call s start "$HOME/code/r" t1 "$prompts/t1.md")
 check "copies the prompt" "$(sed -n 2p <<<"$out")" "prompt: hello"
 check "passes a copy, not the jail's file" "$(head -1 <<<"$out" | grep -c "$prompts")" 0
-check "hands off with a copy" "$(call s handoff "$HOME/code/r" "$prompts/t1.md" | sed -n 2p)" "prompt: hello"
+check "hands off with a copy" "$(call s handoff "$HOME/code/r" t1 "$prompts/t1.md" | sed -n 2p)" "prompt: hello"
 check "refuses a prompt outside prompts" "$(call s start "$HOME/code/r" t1 "$root/outside" | head -1)" \
   "broker: prompt files live in $prompts/"
 check "refuses a symlinked prompt" "$(call s start "$HOME/code/r" t1 "$prompts/link.md" | head -1)" \

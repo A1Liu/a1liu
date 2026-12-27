@@ -91,6 +91,16 @@ describe("next", () => {
     expect(next(all, [])).toEqual(["t02\tbar", "t01\tfoo"]);
   });
 
+  test("a waiting task with several repos holds them from later tasks", () => {
+    const all = [
+      task("t01", { labels: ["repo:foo"], status: "in_progress" }),
+      task("t02", { labels: ["repo:foo", "repo:bar"], priority: 1 }),
+      task("t03", { labels: ["repo:bar"], priority: 2 }),
+      task("t04", { labels: ["repo:bar"], priority: 0 }),
+    ];
+    expect(next(all, [])).toEqual(["t04\tbar"]);
+  });
+
   test("a task that waits on the user leaves its repo free", () => {
     const all = [
       task("t01", { labels: ["repo:foo", "needs-user"], status: "in_progress" }),
@@ -137,7 +147,7 @@ describe("next with several repos", () => {
     const busy = task("t01", { labels: ["repo:foo"], status: "in_progress" });
     const both = task("t02", { labels: ["repo:foo", "repo:bar"] });
     const bar = task("t03", { labels: ["repo:bar"] });
-    expect(next([busy, both, bar], [])).toEqual(["t03\tbar"]);
+    expect(next([busy, both, bar], [])).toEqual([]);
     const gone = task("t04", { labels: ["repo:gone", "repo:bar"] });
     expect(next([gone, bar], [], (r) => r !== "gone")).toEqual(["t03\tbar"]);
   });

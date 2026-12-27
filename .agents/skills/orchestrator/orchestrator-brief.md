@@ -127,20 +127,22 @@ Give a task to its repo's child:
 
 1. Pick from `task next`. It lists tasks with the user's go,
    at most one per repo, and none for a repo with a task still in progress.
-   It never lists a backlog task. A task with several repos needs a child
-   started for it, not a handoff. Until `scripts/child` takes several repos,
-   leave such a task queued and tell the user.
+   It never lists a backlog task. A task with several repos waits for all of
+   them, and holds the free ones from tasks that rank below it.
 2. Write the brief with `scripts/brief <scope> <task id> "<your ListAgents
    name>"`, with what done looks like, links and constraints on stdin. Pass
    the prompt file it prints to step 3 or 4. A rule every child's brief needs
    goes in kv key `brief-extra:<name>`.
-3. `scripts/child <scope> handoff ~/code/<repo> <prompt file>`. It needs no
-   free slot. The brief has the child switch to branch `<task id>` off
+3. `scripts/child <scope> handoff ~/code/<repo> <task id> <prompt file>`. It
+   needs no free slot, and takes only a task for that one repo. The brief has the child switch to branch `<task id>` off
    `origin/main`.
 4. With no child running for the repo,
    `scripts/child <scope> start ~/code/<repo> <task id> <prompt file>`. It
    makes the worktree `~/code/<repo>-worktrees/<scope>`, or reuses it if it
-   is clean, on branch `<task id>`, and starts the child there. The branch
+   is clean, on branch `<task id>`, and starts the child there. For a task
+   with several repos, start the child of its first repo: stop that repo's
+   child first if it runs. Each other repo gets a worktree on the same
+   branch, added to the session. The branch
    comes off `origin/main` unless it already exists. When `~/code/<repo>` is
    a symlink, the worktree goes beside its real path. When it says `wait`,
    free a slot (below) if a running child's repo has no task in progress;

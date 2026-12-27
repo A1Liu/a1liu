@@ -4,7 +4,10 @@ on:
   pull_request:
     paths:
       - .agents/skills/sandbox/**
-      - .agents/skills/orchestrator/scripts/child
+      - .agents/skills/orchestrator/scripts/child*
+      - .agents/skills/orchestrator/scripts/brief
+      - .agents/skills/orchestrator/scripts/repo
+      - .agents/skills/orchestrator/repo-brief.md
       - .agents/skills/orchestrator/scripts/capped*
       - .agents/skills/orchestrator/scripts/broker*
       - .agents/skills/orchestrator/scripts/trigger
@@ -21,7 +24,7 @@ jobs:
       - name: Install
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq bubblewrap shellcheck jq
+          sudo apt-get install -yq bubblewrap shellcheck jq tmux zsh
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo sysctl -w dev.tty.legacy_tiocsti=0
           sudo loginctl enable-linger "$USER"
@@ -32,7 +35,11 @@ jobs:
           shellcheck .agents/skills/sandbox/scripts/wrap .agents/skills/sandbox/scripts/wrap.test \
             .agents/skills/orchestrator/scripts/child .agents/skills/orchestrator/scripts/capped \
             .agents/skills/orchestrator/scripts/capped.test .agents/skills/orchestrator/scripts/broker.test \
-            .agents/skills/orchestrator/scripts/trigger
+            .agents/skills/orchestrator/scripts/trigger .agents/skills/orchestrator/scripts/child.test \
+            .agents/skills/orchestrator/scripts/brief
+
+      - name: Test child
+        run: .agents/skills/orchestrator/scripts/child.test
 
       - name: Test broker
         run: .agents/skills/orchestrator/scripts/broker.test
