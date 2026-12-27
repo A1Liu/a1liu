@@ -86,10 +86,11 @@ export type Category = typeof sections[number][0] | "other";
 export const hasLabel = (task: Task, label: string) =>
   task.labels.includes(label);
 
-export function repoOf(task: Task): string | null {
-  const label = task.labels.find((l) => l.startsWith("repo:"));
-  return label === undefined ? null : label.slice("repo:".length);
-}
+export const reposOf = (task: Task) =>
+  task.labels
+    .filter((l) => l.startsWith("repo:"))
+    .map((l) => l.slice("repo:".length))
+    .sort();
 
 const isActive = (task: Task) =>
   ["in_progress", "hooked", "blocked"].includes(task.status);
@@ -116,23 +117,37 @@ export function category(
 const ordered = (tasks: Task[]) => sortBy(tasks, ["priority", "created_at"]);
 const visible = (all: Task[]) => all.filter((t) => t.status !== "pinned");
 
-export function next(all: Task[], blocked: Blocked[]): string[] {
+export function next(
+  all: Task[],
+  blocked: Blocked[],
+  present: (repo: string) => boolean = () => true
+): string[] {
   const blockers = blockersOf(blocked);
   const tasks = visible(all);
-  const busy = new Set(
-    tasks.filter((t) => isActive(t) && !hasLabel(t, labels.user)).map(repoOf)
+  const taken = new Set(
+    tasks
+      .filter((t) => isActive(t) && !hasLabel(t, labels.user))
+      .flatMap(reposOf)
   );
-  const ready = tasks.filter(
-    (t) =>
-      category(t, blockers) === "progress" &&
-      t.status === "open" &&
-      repoOf(t) !== null &&
-      !busy.has(repoOf(t))
-  );
-  const byRepo = Map.groupBy(ordered(ready), (t) => repoOf(t)!);
-  return ordered(
-    [...byRepo.keys()].sort().map((repo) => byRepo.get(repo)![0])
-  ).map((t) => `${t.id}\t${repoOf(t)}`);
+  const picked: Task[] = [];
+  const byRepo = sortBy(tasks, [
+    "priority",
+    "created_at",
+    (t) => reposOf(t)[0] ?? "",
+  ]);
+  for (const t of byRepo) {
+    const repos = reposOf(t);
+    if (
+      category(t, blockers) !== "progress" ||
+      t.status !== "open" ||
+      repos.length === 0 ||
+      repos.some((r) => taken.has(r) || !present(r))
+    )
+      continue;
+    repos.forEach((r) => taken.add(r));
+    picked.push(t);
+  }
+  return picked.map((t) => [t.id, ...reposOf(t)].join("\t"));
 }
 
 const link = (text: string, url: string | undefined) =>
@@ -152,7 +167,6 @@ export function list(
   const tasks = visible(all);
   const ids = (list: string[]) => list.map((id) => `\`${id}\``).join(", ");
   const line = (t: Task): string => {
-    const repo = repoOf(t);
     const { session_url, stuck, prs, refs } = t.metadata;
     const by = blockers.get(t.id) ?? [];
     const blocks = tasks
@@ -161,7 +175,7 @@ export function list(
     const awaits = pending(t).filter((k) => k !== "allPrsMerged");
     return [
       `- \`${t.id}\` ${t.title}`,
-      ...(repo === null ? [] : [link(repo, repos[repo])]),
+      ...reposOf(t).map((r) => link(r, repos[r])),
       ...(session_url === undefined ? [] : [link("session", session_url)]),
       ...(hasLabel(t, labels.parked) ? ["parked"] : []),
       ...prs.map((u) => link(prText(u), u)),
@@ -356,7 +370,7 @@ function isDir(path: string): boolean {
 
 function repoUrls(all: Task[]): Record<string, string> {
   const urls: Record<string, string> = {};
-  for (const repo of uniq(all.map(repoOf).filter((r) => r !== null))) {
+  for (const repo of uniq(all.flatMap(reposOf))) {
     const dir = repoDir(repo);
     if (dir === null) continue;
     const remote = run(["git", "-C", dir, "remote", "get-url", "origin"], true);
@@ -559,6 +573,12 @@ export function program(scope: string): Command {
       console.log(store.bd("q", "-l", label, "--", title));
     }
   );
+  command("also <id> <repo>", "the task changes <repo> too", (id, repo) => {
+    if (reposOf(store.show(id)).length === 0) {
+      fail(`${id} is a user task: it has no repos`);
+    }
+    store.update(id, { add: [`repo:${repoLabel(repo)}`] });
+  });
   command(
     "user <title> [blocks]",
     "add a task for the user, blocking another task",
@@ -574,7 +594,7 @@ export function program(scope: string): Command {
   );
   command("hold <id>", "back to todo: wait for the user's go again", (id) => {
     const task = store.show(id);
-    if (repoOf(task) === null) fail(`${id} is a user task: it has no go`);
+    if (reposOf(task).length === 0) fail(`${id} is a user task: it has no go`);
     store.update(id, {
       status: isActive(task) ? "open" : undefined,
       add: [labels.todo],
@@ -596,12 +616,18 @@ export function program(scope: string): Command {
   command("unbacklog <id>", "bring it back from the backlog", (id) =>
     store.bd("undefer", id)
   );
-  command("next", "tasks that may start now: id and repo", () => {
+  command("next", "tasks that may start now: id, then its repos", () => {
     store.wake();
-    for (const line of next(store.all(), store.blocked())) {
-      const dir = repoDir(line.split("\t")[1]);
-      if (dir !== null && isDir(dir)) console.log(line);
-    }
+    const dirs = new Map<string, boolean>();
+    const present = (repo: string) => {
+      if (!dirs.has(repo)) {
+        const dir = repoDir(repo);
+        dirs.set(repo, dir !== null && isDir(dir));
+      }
+      return dirs.get(repo)!;
+    };
+    for (const line of next(store.all(), store.blocked(), present))
+      console.log(line);
   });
   command(
     "start <id> <session> <link>",
@@ -643,7 +669,7 @@ export function program(scope: string): Command {
     (id, ref) => review(store, id, ref)
   );
   command("rework <id>", "the user sent it back to the child", (id) => {
-    if (repoOf(store.show(id)) === null) {
+    if (reposOf(store.show(id)).length === 0) {
       fail(`${id} is a user task: close it with task done`);
     }
     store.update(id, { remove: [labels.user, labels.parked] });

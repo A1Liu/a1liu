@@ -123,7 +123,43 @@ describe("next", () => {
   });
 });
 
+describe("next with several repos", () => {
+  test("a task takes every repo it carries", () => {
+    const all = [
+      task("t01", { labels: ["repo:foo", "repo:bar"] }),
+      task("t02", { labels: ["repo:bar"] }),
+      task("t03", { labels: ["repo:baz"] }),
+    ];
+    expect(next(all, [])).toEqual(["t01\tbar\tfoo", "t03\tbaz"]);
+  });
+
+  test("waits until none of its repos is busy or missing", () => {
+    const busy = task("t01", { labels: ["repo:foo"], status: "in_progress" });
+    const both = task("t02", { labels: ["repo:foo", "repo:bar"] });
+    const bar = task("t03", { labels: ["repo:bar"] });
+    expect(next([busy, both, bar], [])).toEqual(["t03\tbar"]);
+    const gone = task("t04", { labels: ["repo:gone", "repo:bar"] });
+    expect(next([gone, bar], [], (r) => r !== "gone")).toEqual(["t03\tbar"]);
+  });
+
+  test("an active task holds all its repos", () => {
+    const all = [
+      task("t01", { labels: ["repo:foo", "repo:bar"], status: "in_progress" }),
+      task("t02", { labels: ["repo:bar"] }),
+      task("t03", { labels: ["repo:baz"] }),
+    ];
+    expect(next(all, [])).toEqual(["t03\tbaz"]);
+  });
+});
+
 describe("list", () => {
+  test("links every repo of a task", () => {
+    const all = [task("t01", { labels: ["repo:foo", "repo:bar"] })];
+    expect(list(all, [], { foo: "https://github.com/o/foo" })).toContain(
+      "- `t01` T01, bar, [foo](https://github.com/o/foo), queued\n"
+    );
+  });
+
   test("renders sections, links and relations", () => {
     const all: Task[] = [
       task("t01", { title: "Ask", labels: ["needs-user"] }),
@@ -650,6 +686,23 @@ describe.skipIf(!Bun.which("bd"))("the task command", () => {
       err: `${id} is a user task: it has no go\n`,
     });
     cli("done", id);
+  }, 60_000);
+
+  test("also adds a repo to a task", () => {
+    mkdirSync(join(home, "code", "bar"), { recursive: true });
+    const id = cli("todo", "foo", "Span it").out.trim();
+    expect(cli("also", id, "bar").code).toBe(0);
+    const shown = JSON.parse(bd("show", id, "--json"))[0];
+    expect(shown.labels).toEqual(
+      expect.arrayContaining(["repo:foo", "repo:bar"])
+    );
+    const ask = cli("user", "Say yes").out.trim();
+    expect(cli("also", ask, "bar")).toMatchObject({
+      code: 1,
+      err: `${ask} is a user task: it has no repos\n`,
+    });
+    cli("done", id);
+    cli("done", ask);
   }, 60_000);
 
   test("a PR reviewed again becomes the latest", () => {
