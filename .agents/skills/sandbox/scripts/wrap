@@ -324,6 +324,7 @@ orchestrator() {
     args+=(--bind "$run_dir/broker.socket" /tmp/.broker.socket --setenv ORCHESTRATOR_BROKER /tmp/.broker.socket)
   fi
   network
+  trust_paths=("$checkout")
   launch "$checkout" "$@"
 }
 

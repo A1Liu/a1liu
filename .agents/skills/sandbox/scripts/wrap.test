@@ -234,6 +234,19 @@ out=$(cd "$HOME/code/r" && A_ACCESS_TOKEN=A1 B_ACCESS_TOKEN=B1 PERSONAL_ACCESS_T
   SANDBOX_TOKEN_VARS="A_ACCESS_TOKEN B_ACCESS_TOKEN" SANDBOX_BROKER="$broker" \
   "$wrap" orchestrator s "$HOME/code/r" "$HOME/.local/share/claude-children/s/orchestrator" -- \
   env BROKER="$broker" /bin/sh -c "$orchestrator_probe")
+orchestrate() {
+  (cd "$HOME/code/r" && A_ACCESS_TOKEN=A1 SANDBOX_TOKEN_VARS=A_ACCESS_TOKEN \
+    "$wrap" orchestrator s "$HOME/code/r" "$HOME/.local/share/claude-children/s/orchestrator" -- /bin/true)
+}
+host_trust false
+orchestrate
+check "orchestrator: no trust when the host does not trust the checkout" \
+  "$(jq -c '.projects // "none"' "$HOME/.local/share/claude-children/s/orchestrator/.claude.json")" '"none"'
+host_trust true
+orchestrate
+check "orchestrator: trusts the checkout when the host does" \
+  "$(jq -c .projects "$HOME/.local/share/claude-children/s/orchestrator/.claude.json")" \
+  "$(jq -nc --arg r "$real_r" '{($r): {hasTrustDialogAccepted: true}}')"
 for want in store=yes other_scope=no own_trigger=yes other_trigger=yesno checkout=yesno git_store=yesno \
   working_tree=no git_config=yesnoyes bd_hooks=nono worktrees=no "tokens=A1 B1 A1 " "broker=broker: this orchestrator owns only scope s"; do
   check "orchestrator: ${want%%=*}" "$(grep -x "${want%%=*}=.*" <<<"$out" || true)" "$want"
