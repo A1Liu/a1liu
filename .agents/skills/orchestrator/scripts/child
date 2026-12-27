@@ -6,12 +6,17 @@ usage() {
 usage: child <scope> <command>, where <child> is orchestrator or a repo's main checkout;
 link, trust and stop also take a window name
   start orchestrator <prompt file>
-  start <repo dir> <task id> <prompt file>
+  start [<sandbox>] <repo dir> <task id> <prompt file>
                                  start the repo's child on branch <task id>
   handoff <repo dir> <prompt file>
                                  give the repo's running child its next task
-  resume <child> [<session id>]  by default, the session last recorded for it
+  resume [<sandbox>] <child> [<session id>]
+                                 by default, the session last recorded for it
   link|trust|stop <child>
+<sandbox>, for a repo's child only:
+  --sandbox                      run it in the sandbox skill's wrap; off by default
+  --hosts '<host>...'            the hosts it reaches, or *; by default the wrap's list
+  --token-var <NAME>             its GitHub token variable; by default per repo owner
 EOF
   exit 2
 }
@@ -169,24 +174,13 @@ running_children() {
   done | awk -v skip="$orchestrator" '$1 != skip && $2 != "zsh" && ($2 != "bash" || $3 != "")' | wc -l
 }
 
-setting() {
-  local value
-  if ! value=$("$here/tasks" "$scope" kv get "$1" 2>&1); then
-    [ "$value" = "$1 (not set)" ] && return 0
-    echo "cannot read $1: $value" >&2
-    exit 1
-  fi
-  echo "$value"
-}
-
 allowed_hosts() {
-  local value entry entries
-  value=$(setting child-hosts) || exit 1
-  [ "$value" != "*" ] || { echo "*"; return; }
-  read -ra entries <<<"$value"
+  local entry entries
+  [ "$want_hosts" != "*" ] || { echo "*"; return; }
+  read -ra entries <<<"$want_hosts"
   for entry in "${entries[@]}"; do
     [[ "$entry" =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]] \
-      || { echo "child-hosts has $entry: list host names or host:port split by spaces, or set it to * alone" >&2; exit 1; }
+      || { echo "--hosts has $entry: list host names or host:port split by spaces, or pass * alone" >&2; exit 1; }
   done
   echo "${entries[*]}"
 }
@@ -197,16 +191,13 @@ token_var() {
   repo=$(tr '[:upper:]' '[:lower:]' <<<"$url" | sed -E 's#^[a-z+]+://([^/@]*@)?[^/]+/##; s#^([^/@:]+@)?[^:/]+:##; s#/+$##; s#\.git$##')
   [[ "$repo" =~ ^[a-z0-9._-]+/[a-z0-9._-]+$ ]] || repo=""
   owner=${repo%%/*}
-  var=""
-  [ -z "$repo" ] || var=$(setting "github-token:$repo") || exit 1
-  [ -n "$var" ] || [ -z "$owner" ] || var=$(setting "github-token:$owner") || exit 1
-  [ -n "$var" ] || var=$(setting github-token) || exit 1
+  var=$want_token
   if [ -z "$var" ]; then
     var=PERSONAL_ACCESS_TOKEN
     [ "$owner" != nycdsa ] || var=NYCDSA_ACCESS_TOKEN
   fi
   [[ "$var" =~ ^[A-Z][A-Z0-9_]*_ACCESS_TOKEN$ ]] \
-    || { echo "the github-token setting for ${repo:-this repo} is $var: name a variable ending in _ACCESS_TOKEN" >&2; exit 1; }
+    || { echo "--token-var is $var: name a variable ending in _ACCESS_TOKEN" >&2; exit 1; }
   env -u "$var" zsh -ic "[ -n \"\${(P)1}\" ]" zsh "$var" </dev/null >/dev/null 2>&1 \
     || { echo "no GitHub token for ${repo:-this repo}: $var is unset or empty in zsh" >&2; exit 1; }
   echo "$var"
@@ -218,8 +209,7 @@ admit() {
   hosts="" token=""
   if [ "$name" != "$orchestrator" ]; then
     (( $(running_children) < 2 )) || { echo "wait: two children already running" >&2; exit 1; }
-    hosts=$(allowed_hosts)
-    [ -z "$(sandbox)" ] || token=$(token_var)
+    [ -z "$want_sandbox" ] || { hosts=$(allowed_hosts); token=$(token_var); }
   fi
   "$here/admit" >/dev/null
 }
@@ -288,12 +278,7 @@ has_transcript() {
 }
 
 sandbox() {
-  local value
-  [ "$name" != "$orchestrator" ] || return 0
-  value=$(setting sandbox) || exit 1
-  [ -n "$value" ] || return 0
-  [ "$value" = on ] || { echo "the sandbox setting is $value: set it to on, or clear it" >&2; exit 1; }
-  jail_dir
+  [ -z "$want_sandbox" ] || jail_dir
 }
 
 launch() {
@@ -385,10 +370,10 @@ resume() {
   fi
   [ -d "$run" ] || { echo "no worktree $run" >&2; exit 1; }
   if [ -n "$jail" ] && has_transcript "$HOME/.claude/projects" "$id"; then
-    echo "session $id ran outside the sandbox: clear the sandbox setting to resume it" >&2
+    echo "session $id ran outside the sandbox: resume it without --sandbox" >&2
     exit 1
   elif [ -z "$jail" ] && has_transcript "$(jail_dir)/projects" "$id"; then
-    echo "session $id ran in the sandbox: set the sandbox setting to on to resume it" >&2
+    echo "session $id ran in the sandbox: resume it with --sandbox" >&2
     exit 1
   fi
   record "$id"
@@ -449,9 +434,25 @@ stop() {
 }
 
 command="${1:-}"
-[ $# -ge 2 ] || usage
-resolve "$2"
-shift 2
+[ $# -ge 1 ] || usage
+shift
+want_sandbox="" want_hosts="" want_token="" picked=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --sandbox) want_sandbox=on ;;
+    --hosts) [ $# -ge 2 ] && [ -n "$2" ] || usage; want_hosts=$2; shift ;;
+    --token-var) [ $# -ge 2 ] && [ -n "$2" ] || usage; want_token=$2; shift ;;
+    *) break ;;
+  esac
+  picked=1
+  shift
+done
+[ -z "$picked" ] || [ "$command" = start ] || [ "$command" = resume ] || usage
+[ -n "$want_sandbox" ] || [ -z "$want_hosts$want_token" ] || { echo "--hosts and --token-var need --sandbox" >&2; exit 1; }
+[ $# -ge 1 ] || usage
+resolve "$1"
+shift
+[ -z "$picked" ] || [ "$name" != "$orchestrator" ] || { echo "the orchestrator runs outside the sandbox: drop the sandbox options" >&2; exit 1; }
 case "$command" in
   start)
     if [ "$name" = "$orchestrator" ]; then

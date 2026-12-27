@@ -126,8 +126,11 @@ child() {
   fi
   beads=""
   if [ -n "${BEADS_DIR:-}" ]; then
-    beads=$(realpath -e "$BEADS_DIR" 2>/dev/null) && [ -d "$beads" ] \
-      || { echo "BEADS_DIR is $BEADS_DIR: name an existing task store" >&2; exit 1; }
+    beads=$(realpath -e "$BEADS_DIR" 2>/dev/null) && [ "$(basename "$beads")" = .beads ] && [ -d "$beads/embeddeddolt" ] \
+      || { echo "BEADS_DIR is $BEADS_DIR: name a .beads store with an embedded database" >&2; exit 1; }
+    for path in "$worktree" "$common" "$config" "$cache"; do
+      [[ "$beads/" != "$path/"* ]] || { echo "BEADS_DIR is $BEADS_DIR: a store inside $path is the child's to change" >&2; exit 1; }
+    done
   fi
 
   mkdir -p "$HOME/.local/share/claude-children"
@@ -152,6 +155,16 @@ child() {
   fi
   [ ! -d "$HOME/.claude/hooks" ] || bind --ro-bind "$HOME/.claude/hooks"
 
+  if [ -n "$beads" ]; then
+    bind --ro-bind "$beads"
+    bind --bind "$beads/embeddeddolt"
+    for path in "$beads/embeddeddolt.gate.lock" "$beads.gate.lock"; do
+      [ -e "$path" ] || (umask 077 && : >>"$path")
+      bind --bind "$path"
+    done
+    args+=(--setenv BEADS_DIR "$beads")
+  fi
+
   mkdir -p "$config" "$cache"
   chmod 700 "$config"
   bind --bind "$config"
@@ -173,13 +186,6 @@ child() {
     bind --ro-bind "$common/$name"
   done
   bind --bind "$gitdir"
-
-  if [ -n "$beads" ]; then
-    [ -e "$beads.gate.lock" ] || (umask 077 && : >>"$beads.gate.lock")
-    bind --bind "$beads"
-    bind --bind "$beads.gate.lock"
-    args+=(--setenv BEADS_DIR "$beads")
-  fi
 
   if [ "$hosts" = "*" ]; then
     args+=(--share-net)

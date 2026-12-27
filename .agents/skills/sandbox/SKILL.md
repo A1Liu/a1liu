@@ -50,12 +50,12 @@ usage. Inside:
   helper push with it. `wrap` refuses to start when that variable is empty,
   and passes no token when `SANDBOX_TOKEN_VAR` is set but empty. The variable
   itself and other tokens in the user's environment stay out.
-- Tasks: when `BEADS_DIR` names a Beads store, it passes in, and the store
-  and the `<store>.gate.lock` beside it are writable, so bare `bd` uses that
-  store. `child` sets it to the scope's store for every window. Nothing else
-  of `~/.local/share/orchestrator` is in sight. The store holds the scope's
-  `kv` settings too, so a child can change `sandbox`, `child-hosts` and
-  `github-token:*` for the children started after it.
+- Tasks: when `BEADS_DIR` names a Beads store, it passes in, so bare `bd`
+  uses that store. Of the store, only its database (`embeddeddolt`) and its
+  two gate locks are writable. Its `config.yaml`, and new files such as
+  `hooks/`, stay out of reach, since bd outside the sandbox reads or runs
+  them. `child` sets `BEADS_DIR` to the scope's store for every window.
+  Nothing else of `~/.local/share/orchestrator` is in sight.
 - Nix runs installed tools, but cannot evaluate or build: its store and
   database are read-only.
 - It has its own process, IPC and user namespaces, so it cannot see or signal
@@ -83,6 +83,5 @@ Each of these is its own change:
   pid 2 in its namespace, so its default socket names would collide too;
   `claude --messaging-socket-path` can name its own.
 - Memory caps: a per-session cgroup limit.
-- Scope settings that a child cannot change: they share the task store now.
 - An orchestrator mode. A wrapped orchestrator cannot reach tmux, so it needs
   a way to start and stop children from inside the sandbox first.
