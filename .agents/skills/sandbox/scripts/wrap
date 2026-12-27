@@ -177,7 +177,8 @@ child() {
     read -ra allowed <<<"$hosts"
     bun=$(command -v bun) || { echo "no bun: the network proxy runs on bun" >&2; exit 1; }
     bun=$(readlink -f "$bun")
-    "$bun" --prefer-offline "$here/proxy.ts" serve "$proxy_dir/socket" "${allowed[@]}" </dev/null >/dev/null 2>"$proxy_dir/log" &
+    (cd / && exec "$bun" --no-env-file --config=/dev/null --prefer-offline "$here/proxy.ts" serve "$proxy_dir/socket" "${allowed[@]}") \
+      </dev/null >/dev/null 2>"$proxy_dir/log" &
     proxy=$!
     for _ in $(seq 50); do
       [ ! -S "$proxy_dir/socket" ] || break
@@ -190,7 +191,7 @@ child() {
       args+=(--setenv "$var" http://127.0.0.1:3128)
     done
     args+=(--setenv NO_PROXY "localhost,127.0.0.1,::1" --setenv no_proxy "localhost,127.0.0.1,::1" --setenv NODE_USE_ENV_PROXY 1)
-    proxied=(/tmp/.bun /tmp/.proxy.ts run 3128 /tmp/.proxy.socket --)
+    proxied=(/tmp/.bun --no-env-file --config=/dev/null /tmp/.proxy.ts run 3128 /tmp/.proxy.socket --)
   fi
 
   seed "$config"

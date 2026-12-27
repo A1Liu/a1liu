@@ -204,9 +204,66 @@ check "proxy: a suffix is not a subdomain" "$(ask "evilexample.org:$port")" "HTT
 check "proxy: another spelling of an address" "$(ask "[::ffff:127.0.0.1]:$port")" "HTTP/1.1 403 Forbidden"
 check "proxy: no port" "$(ask "127.0.0.1")" "HTTP/1.1 403 Forbidden"
 check "proxy: userinfo" "$(ask "a@127.0.0.1:$port")" "HTTP/1.1 403 Forbidden"
-kill "$direct_proxy"
+python3 -c 'import socket, threading
+listener = socket.create_server(("127.0.0.1", 0))
+print(listener.getsockname()[1], flush=True)
+def echo(conn):
+    data = b""
+    while chunk := conn.recv(65536):
+        data += chunk
+    conn.sendall(data)
+    conn.close()
+while True:
+    threading.Thread(target=echo, args=(listener.accept()[0],), daemon=True).start()' >"$root/echo-port" 2>/dev/null &
+echo_server=$!
+for _ in $(seq 50); do [ ! -s "$root/echo-port" ] || break; sleep 0.1; done
+echo_port=$(cat "$root/echo-port")
+kill "$direct_proxy" 2>/dev/null || true
+wait "$direct_proxy" 2>/dev/null || true
+rm -f "$root/proxy.socket"
+bun --prefer-offline "$(dirname "$wrap")/proxy.ts" serve "$root/proxy.socket" "127.0.0.1:$echo_port" 2>/dev/null &
+direct_proxy=$!
+for _ in $(seq 100); do [ ! -S "$root/proxy.socket" ] || break; sleep 0.1; done
+roundtrip=$(cat <<'EOF'
+import socket, sys
+size = 4 << 20
+if sys.argv[1] == "unix":
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(sys.argv[2])
+else:
+    s = socket.create_connection(("127.0.0.1", int(sys.argv[2])))
+s.sendall(b"CONNECT 127.0.0.1:" + sys.argv[3].encode() + b" HTTP/1.1\r\n\r\n")
+head = b""
+while not head.endswith(b"\r\n\r\n"):
+    head += s.recv(1)
+s.sendall(b"x" * size)
+s.shutdown(socket.SHUT_WR)
+got = 0
+while chunk := s.recv(65536):
+    got += len(chunk)
+print("whole" if got == size else f"{got} of {size}")
+EOF
+)
+check "proxy: a half-closed tunnel delivers everything" "$(timeout 30 python3 -c "$roundtrip" unix "$root/proxy.socket" "$echo_port")" whole
+forward_port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+check "proxy: so does the forwarder" \
+  "$(timeout 30 bun "$(dirname "$wrap")/proxy.ts" run "$forward_port" "$root/proxy.socket" -- python3 -c "$roundtrip" tcp "$forward_port" "$echo_port")" whole
+sleep 2
+check "proxy: the forwarder exits with its command" "$(python3 -c 'import socket, sys
+try:
+    socket.create_connection(("127.0.0.1", int(sys.argv[1])), 2)
+    print("listening")
+except OSError:
+    print("gone")' "$forward_port")" gone
+kill "$direct_proxy" "$echo_server" 2>/dev/null || true
 check "proxy: refuses a bad host" "$(bun --prefer-offline "$(dirname "$wrap")/proxy.ts" serve "$root/bad.socket" 'a.com:0' 2>&1)" \
   'bad host "a.com:0": use <host> or <host>:<port>'
+echo 'DOTENV_LEAK=leaked' >"$worktree/.env"
+printf 'preload = ["%s"]\n' "$root/preload.ts" >"$worktree/bunfig.toml"
+printf 'require("fs").writeFileSync("%s", "ran")\n' "$root/preloaded" >"$root/preload.ts"
+check "bun loads no .env or bunfig.toml from the worktree" \
+  "$(SANDBOX_HOSTS="127.0.0.1:$port" jail /bin/sh -c "printenv DOTENV_LEAK || echo none") $([ -e "$root/preloaded" ] && echo preloaded || echo clean)" "none clean"
+rm "$worktree/.env" "$worktree/bunfig.toml"
 check "the proxy leaves nothing behind" "$(find "${XDG_RUNTIME_DIR:-/tmp}" -maxdepth 1 -name 'sandbox-proxy.*' 2>/dev/null | sort)" "$proxies"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }

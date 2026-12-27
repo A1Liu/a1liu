@@ -10,6 +10,7 @@ const USAGE = `usage: proxy serve <socket> <host>[:<port>]...
 const NAME = /^[a-z0-9-]+(\.[a-z0-9-]+)*$/;
 const LITERAL = /^[0-9a-f:.]+$/;
 const PORT = /^[0-9]{1,5}$/;
+const BUN = [process.execPath, "--no-env-file", "--config=/dev/null"];
 
 function usage(): never {
   console.error(USAGE);
@@ -21,25 +22,34 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-function exitWithParent(code: number) {
-  const parent = process.ppid;
-  setInterval(() => process.ppid !== parent && process.exit(code), 1000).unref();
+function parent() {
+  const stat = fs.readFileSync("/proc/self/stat", "utf8");
+  return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
 }
 
-function address(host: string, port: string | undefined, canonical: (ip: string) => string): Rule | null {
+function exitWithParent(code: number) {
+  const first = parent();
+  setInterval(() => parent() !== first && process.exit(code), 1000).unref();
+}
+
+function canonical(ip: string) {
+  return net.isIPv6(ip) ? new URL(`http://[${ip}]`).hostname.slice(1, -1) : ip;
+}
+
+function address(host: string, port: string | undefined): Rule | null {
   if (port === undefined || !PORT.test(port) || Number(port) < 1 || Number(port) > 65535) return null;
   host = host.toLowerCase().replace(/\.$/, "");
   if (LITERAL.test(host) && net.isIP(host)) return { host: canonical(host), port: Number(port), literal: true };
   return NAME.test(host) ? { host, port: Number(port), literal: false } : null;
 }
 
-function split(authority: string, canonical: (ip: string) => string, fallback?: string): Rule | null {
+function split(authority: string, fallback?: string): Rule | null {
   const bracketed = /^\[([^\]]*)\](?::(.*))?$/.exec(authority);
-  if (bracketed) return address(bracketed[1], bracketed[2] ?? fallback, canonical);
+  if (bracketed) return address(bracketed[1], bracketed[2] ?? fallback);
   if (authority.startsWith("[")) return null;
   const parts = authority.split(":");
   if (parts.length > 2) return null;
-  return address(parts[0], parts[1] ?? fallback, canonical);
+  return address(parts[0], parts[1] ?? fallback);
 }
 
 function allowed(rules: Rule[], found: Rule) {
@@ -59,26 +69,20 @@ function splice(a: net.Socket, b: net.Socket) {
     a.destroy();
     b.destroy();
   };
-  for (const socket of [a, b]) {
-    socket.on("error", close);
-    socket.on("close", close);
-  }
+  a.on("error", close);
+  b.on("error", close);
   a.pipe(b);
   b.pipe(a);
 }
 
-async function serve(path: string, entries: string[]) {
-  const ipaddr = (await import("ipaddr.js@2.2.0")).default;
-  const canonical = (ip: string) => ipaddr.parse(ip).toString();
+function serve(path: string, entries: string[]) {
   const rules = entries.map(
-    (entry) => split(entry, canonical, "443") ?? fail(`bad host ${JSON.stringify(entry)}: use <host> or <host>:<port>`),
+    (entry) => split(entry, "443") ?? fail(`bad host ${JSON.stringify(entry)}: use <host> or <host>:<port>`),
   );
   const server = http.createServer({ maxHeaderSize: 16384 }, (_request, response) => {
     response.writeHead(405, { "Content-Type": "text/plain", Connection: "close" });
     response.end("the sandbox proxy only tunnels HTTPS with CONNECT\n");
   });
-  server.headersTimeout = 30_000;
-  server.requestTimeout = 30_000;
   server.on("clientError", (error: NodeJS.ErrnoException, socket: net.Socket) => {
     if (!socket.writable) return socket.destroy();
     if (error.code === "HPE_INVALID_URL") refuse(socket, "403 Forbidden", "not on the sandbox allow-list");
@@ -87,9 +91,9 @@ async function serve(path: string, entries: string[]) {
   server.on("connect", (request: http.IncomingMessage, socket: net.Socket, head: Buffer) => {
     socket.on("error", () => socket.destroy());
     const target = request.url ?? "";
-    const found = split(target, canonical);
+    const found = split(target);
     if (!found || !allowed(rules, found)) return refuse(socket, "403 Forbidden", `not on the sandbox allow-list: ${target}`);
-    const upstream = net.connect({ host: found.host, port: found.port, timeout: 15_000 });
+    const upstream = net.connect({ host: found.host, port: found.port, timeout: 15_000, allowHalfOpen: true });
     const unreachable = (reason: string) => {
       upstream.destroy();
       refuse(socket, "502 Bad Gateway", `cannot reach ${found.host}:${found.port}: ${reason}`);
@@ -109,35 +113,38 @@ async function serve(path: string, entries: string[]) {
 }
 
 function forward(port: number, path: string) {
-  const server = net.createServer((client) => {
-    const upstream = net.connect(path);
+  const server = net.createServer({ allowHalfOpen: true }, (client) => {
+    const upstream = net.connect({ path, allowHalfOpen: true });
     upstream.once("error", () => client.destroy());
     upstream.once("connect", () => splice(client, upstream));
   });
-  server.listen(port, "127.0.0.1", () => {
-    fs.writeSync(1, "ready\n");
-    fs.closeSync(1);
-  });
+  server.listen(port, "127.0.0.1", () => fs.writeSync(1, "ready\n"));
   exitWithParent(0);
 }
 
 async function run(port: string, path: string, command: string[]) {
-  const forwarder = Bun.spawn([process.execPath, import.meta.path, "forward", port, path], {
+  const forwarder = Bun.spawn([...BUN, import.meta.path, "forward", port, path], {
+    cwd: "/",
     stdin: "ignore",
     stdout: "pipe",
     stderr: "ignore",
     detached: true,
   });
-  const ready = await new Response(forwarder.stdout).text();
-  if (ready !== "ready\n") fail(`cannot listen on 127.0.0.1:${port}`);
+  const { value } = await forwarder.stdout.getReader().read();
+  if (new TextDecoder().decode(value) !== "ready\n") fail(`cannot listen on 127.0.0.1:${port}`);
   forwarder.unref();
-  const file = Bun.which(command[0]) ?? fail(`cannot run ${command[0]}: No such file or directory`);
-  process.execve!(file, command, process.env);
+  const file = Bun.which(command[0]) ?? fail(`cannot run ${command[0]}: not found or not executable`);
+  try {
+    process.execve!(file, command, process.env);
+  } catch (error) {
+    forwarder.kill();
+    fail(`cannot run ${command[0]}: ${(error as Error).message}`);
+  }
 }
 
 const [mode, ...rest] = process.argv.slice(2);
 if (mode === "serve" && rest.length >= 2) {
-  await serve(rest[0], rest.slice(1));
+  serve(rest[0], rest.slice(1));
 } else if (mode === "forward" && rest.length === 2) {
   forward(Number(rest[0]), rest[1]);
 } else if (mode === "run" && rest.length >= 3 && PORT.test(rest[0])) {
