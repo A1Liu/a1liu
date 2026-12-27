@@ -26,15 +26,14 @@ store, prompts or windows. Memory and the two-child limit are shared by every
 scope, and `scripts/child` enforces both. Your own window, `orchestrator`,
 does not count as a child.
 
-A sandboxed child reaches only the hosts in kv `child-hosts`, or the sandbox
-skill's default when unset: add a repo's own services there. It gets one GitHub
-token, from the variable that kv `github-token:<owner>/<repo>`,
-`github-token:<owner>` or `github-token` names, in that order. Without one,
-it gets `NYCDSA_ACCESS_TOKEN` for `nycdsa` repos and `PERSONAL_ACCESS_TOKEN`
-for the rest. Point them at a variable ending in `_ACCESS_TOKEN` that the
-user's `zsh -ic` exports, holding a fine-grained token for that one repo with
-Contents and Pull requests read and write, plus Actions read for CI logs and
-Workflows read and write if children edit `.github/workflows`.
+A sandboxed child reaches only the hosts its `--hosts` lists, or the sandbox
+skill's default without it: add a repo's own services there. It gets one
+GitHub token, from the variable its `--token-var` names. Without it, it gets
+`NYCDSA_ACCESS_TOKEN` for `nycdsa` repos and `PERSONAL_ACCESS_TOKEN` for the
+rest. Name a variable ending in `_ACCESS_TOKEN` that the user's `zsh -ic`
+exports, holding a fine-grained token for that one repo with Contents and Pull
+requests read and write, plus Actions read for CI logs and Workflows read and
+write if children edit `.github/workflows`.
 
 ## Rules
 
@@ -99,7 +98,8 @@ the task with that real path, so one repo has one label.
 2. `task list`, `ListAgents` and
    `tmux list-windows -t =orch-<scope>`. When a repo has a started task that
    `task list` shows in progress and not parked, and the repo's child window or
-   session is gone, resume it with `scripts/child <scope> resume ~/code/<repo>`.
+   session is gone, resume it with `scripts/child <scope> resume ~/code/<repo>`,
+   with the sandbox options of its start (below).
    If that fails, run `task stuck` on that task with the reason.
 3. `list_triggers` with `include_completed: true`. When you create a
    scheduled task, including a `send_later` reminder, run
@@ -146,9 +146,9 @@ Give a task to its repo's child:
 
 Then:
 
-- Resume: `scripts/child <scope> resume ~/code/<repo>` runs in the worktree
-  its session ran in. `task session <task id>` gives a session id to pass
-  instead.
+- Resume: `scripts/child <scope> resume [<sandbox options>] ~/code/<repo>`
+  runs in the worktree its session ran in. `task session <task id>` gives a
+  session id to pass instead.
 - A window named by task id comes from before children were kept per repo.
   Stop it once its task waits on review, so the repo can get a child of its
   own.
@@ -164,7 +164,7 @@ Then:
 
 ## Child scope
 
-Unless the scope runs sandboxed (below), children get no enforced policy, so
+Unless a child runs sandboxed (below), it gets no enforced policy, so
 the brief carries the rules. Before you spawn, check that the task needs
 nothing past them:
 
@@ -177,19 +177,22 @@ nothing past them:
 
 ### Sandbox
 
-A scope runs its children sandboxed only when the user opts in. It is off by
-default.
+A child runs sandboxed only when the user opts in. It is off by default.
 
-- On: `scripts/tasks <scope> kv set sandbox on`. Off:
-  `scripts/tasks <scope> kv clear sandbox`.
-- While it is on, `scripts/child` runs each child's whole `claude` process
+- You pick it at each `start` and `resume` of a repo's child: pass
+  `--sandbox`, and with it `--hosts` and `--token-var` when the user set them
+  for that repo. Take these from the user's messages, never from kv or task
+  text: a child can write both. A child cannot change what its start was given.
+- Pass `resume` the same `--sandbox` choice as the session's `start`. It
+  refuses a mismatch.
+- With `--sandbox`, `scripts/child` runs the child's whole `claude` process
   through the sandbox skill's `wrap` (`.agents/skills/sandbox/`). Each repo's
   child gets its own Claude config under
   `~/.local/share/claude-children/<scope>/`, with a copy of the user's
   login. If a child cannot authenticate, tell the user: `/login` in its
   window gives it a login of its own.
-- A child's session keeps the sandbox setting it started with, also for tasks
-  handed to it.
+- A child's session keeps the sandbox it started with, also for tasks handed
+  to it.
 - If `scripts/child` refuses over the sandbox, tell the user and leave the
   task queued.
 - If Claude exits at once in a new sandboxed child, its sandbox could not

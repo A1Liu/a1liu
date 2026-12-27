@@ -90,7 +90,7 @@ cleanup() {
 }
 
 child() {
-  local repo worktree config cache common gitdir back command real target token name var kept allowed bun proxied=()
+  local repo worktree config cache common gitdir back command real target token name var kept allowed beads bun proxied=()
   repo=$(realpath -e "$1") worktree=$(realpath -e "$2") config=$(realpath -m "$3")
   if ! common=$(timeout 5 git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
     || ! gitdir=$(timeout 5 git -C "$worktree" rev-parse --absolute-git-dir); then
@@ -124,6 +124,14 @@ child() {
       || { echo "SANDBOX_TOKEN_VAR is $token: name a variable ending in _ACCESS_TOKEN" >&2; exit 1; }
     [ -n "$(printenv -- "$token")" ] || { echo "no GitHub token for this repo: $token is unset or empty" >&2; exit 1; }
   fi
+  beads=""
+  if [ -n "${BEADS_DIR:-}" ]; then
+    beads=$(realpath -e "$BEADS_DIR" 2>/dev/null) && [ "$(basename "$beads")" = .beads ] && [ -d "$beads/embeddeddolt" ] \
+      || { echo "BEADS_DIR is $BEADS_DIR: name a .beads store with an embedded database" >&2; exit 1; }
+    for path in "$worktree" "$common" "$config" "$cache"; do
+      [[ "$beads/" != "$path/"* ]] || { echo "BEADS_DIR is $BEADS_DIR: a store inside $path is the child's to change" >&2; exit 1; }
+    done
+  fi
 
   mkdir -p "$HOME/.local/share/claude-children"
   chmod 700 "$HOME/.local/share/claude-children"
@@ -146,6 +154,16 @@ child() {
     [[ "$command" = "$HOME/$path"* ]] || args+=(--symlink "$real" "$command")
   fi
   [ ! -d "$HOME/.claude/hooks" ] || bind --ro-bind "$HOME/.claude/hooks"
+
+  if [ -n "$beads" ]; then
+    bind --ro-bind "$beads"
+    bind --bind "$beads/embeddeddolt"
+    for path in "$beads/embeddeddolt.gate.lock" "$beads.gate.lock"; do
+      [ -e "$path" ] || (umask 077 && : >>"$path")
+      bind --bind "$path"
+    done
+    args+=(--setenv BEADS_DIR "$beads")
+  fi
 
   mkdir -p "$config" "$cache"
   chmod 700 "$config"

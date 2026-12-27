@@ -50,6 +50,11 @@ usage. Inside:
   helper push with it. `wrap` refuses to start when that variable is empty,
   and passes no token when `SANDBOX_TOKEN_VAR` is set but empty. The variable
   itself and other tokens in the user's environment stay out.
+- Tasks: when `BEADS_DIR` names a Beads store, it passes in, so bare `bd`
+  uses that store. Of the store, only its database (`embeddeddolt`) and its
+  two gate locks are writable. A child cannot change `config.yaml` or add
+  files such as `hooks/`, since bd outside the sandbox reads or runs them. `child` sets `BEADS_DIR` to the scope's store for every window.
+  Nothing else of `~/.local/share/orchestrator` is in sight.
 - Nix runs installed tools, but cannot evaluate or build: its store and
   database are read-only.
 - It has its own process, IPC and user namespaces, so it cannot see or signal
@@ -77,6 +82,5 @@ Each of these is its own change:
   pid 2 in its namespace, so its default socket names would collide too;
   `claude --messaging-socket-path` can name its own.
 - Memory caps: a per-session cgroup limit.
-- A scope's own store for bare `bd`.
 - An orchestrator mode. A wrapped orchestrator cannot reach tmux, so it needs
   a way to start and stop children from inside the sandbox first.

@@ -72,6 +72,39 @@ check "refuses a name not ending in _ACCESS_TOKEN" "$(SANDBOX_TOKEN_VAR=HOSTNAME
   "SANDBOX_TOKEN_VAR is HOSTNAME: name a variable ending in _ACCESS_TOKEN"
 check "no mapping, no token" "$(SANDBOX_TOKEN_VAR='' GH_TOKEN=G0 PERSONAL_ACCESS_TOKEN=P1 jail /bin/sh -c "echo \"\${GH_TOKEN-unset} \${PERSONAL_ACCESS_TOKEN-unset}\"")" "unset unset"
 check "defaults to PERSONAL_ACCESS_TOKEN" "$(env -u SANDBOX_TOKEN_VAR PERSONAL_ACCESS_TOKEN=P2 "$wrap" child "$HOME/code/r" "$worktree" "$config" -- printenv GH_TOKEN)" P2
+scope="$HOME/.local/share/orchestrator/s"
+mkdir -p "$scope/.beads/embeddeddolt" "$scope/prompts" "$HOME/.local/share/orchestrator/o/.beads" "$HOME/.local/share/beads/.beads"
+echo '{}' >"$scope/settings.json"
+touch "$scope/.beads/config.yaml"
+tasks=$(cat <<'EOF'
+t() { if sh -c "$1" >/dev/null 2>&1; then echo yes; else echo no; fi; }
+s=$HOME/.local/share/orchestrator/s
+echo "dir=${BEADS_DIR:-unset}"
+echo "database=$(t "touch $s/.beads/embeddeddolt/x")"
+echo "gates=$(t "test -w $s/.beads.gate.lock && test -w $s/.beads/embeddeddolt.gate.lock")"
+echo "hooks=$(t "mkdir $s/.beads/hooks")"
+echo "store_config=$(t "test -r $s/.beads/config.yaml && touch $s/.beads/config.yaml")"
+echo "settings=$(t "test -e $s/settings.json")"
+echo "prompts=$(t "test -e $s/prompts")"
+echo "other_scope=$(t "test -e $HOME/.local/share/orchestrator/o/.beads")"
+echo "default=$(t "test -e $HOME/.local/share/beads/.beads")"
+EOF
+)
+out=$(BEADS_DIR="$scope/.beads" jail /bin/sh -c "$tasks")
+for want in "dir=$(realpath "$scope/.beads")" database=yes gates=yes hooks=no store_config=no settings=no prompts=no \
+  other_scope=no default=no; do
+  check "tasks: ${want%%=*}" "$(grep -x "${want%%=*}=.*" <<<"$out" || true)" "$want"
+done
+check "tasks: the store keeps what the jail wrote" "$([ -e "$scope/.beads/embeddeddolt/x" ] && echo kept || echo lost)" kept
+check "tasks: the gate locks are private" "$(stat -c %a "$scope/.beads.gate.lock" "$scope/.beads/embeddeddolt.gate.lock" | tr '\n' ' ')" "600 600 "
+check "tasks: no store, no BEADS_DIR" "$(jail /bin/sh -c "$tasks" | grep -x 'dir=.*\|default=.*' | tr '\n' ' ')" "dir=unset default=no "
+check "tasks: refuses a missing store" "$(BEADS_DIR="$scope/none" jail /bin/true 2>&1 >/dev/null)" \
+  "BEADS_DIR is $scope/none: name a .beads store with an embedded database"
+mkdir -p "$worktree/.beads/embeddeddolt"
+check "tasks: refuses a store the child can change" "$(BEADS_DIR="$worktree/.beads" jail /bin/true 2>&1 >/dev/null)" \
+  "BEADS_DIR is $worktree/.beads: a store inside $(realpath "$worktree") is the child's to change"
+rm -r "$worktree/.beads"
+
 check "exit status passes through" "$(jail /bin/sh -c 'exit 7' && echo 0 || echo $?)" 7
 
 check "credential copy has no refresh token" "$(jq -c . "$config/.credentials.json")" \
