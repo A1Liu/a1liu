@@ -115,13 +115,13 @@ printf '{"claudeAiOauth":{"accessToken":"OWN","refreshToken":"R2"}}' >"$config/.
 jail /bin/true
 check "child's own login kept" "$(jq -r .claudeAiOauth.accessToken "$config/.credentials.json")" OWN
 
+real_r=$(realpath "$HOME/code/r") real_worktree=$(realpath "$worktree")
 host_trust() {
-  jq -n --arg r "$HOME/code/r" --arg o "$HOME/code/o" --argjson trusted "$1" \
+  jq -n --arg r "$real_r" --arg o "$HOME/code/o" --argjson trusted "$1" \
     '{hasCompletedOnboarding: true, projects: {($r): {hasTrustDialogAccepted: $trusted, allowedTools: ["x"]},
       ($o): {hasTrustDialogAccepted: true}, ($r + "-worktrees"): {hasTrustDialogAccepted: true}}}' >"$HOME/.claude.json"
 }
 fresh="$HOME/.local/share/claude-children/s/fresh"
-real_r=$(realpath "$HOME/code/r") real_worktree=$(realpath "$worktree")
 mkdir -p "$fresh"
 printf '{"x": 1, "projects": {"/p": {"y": 2}}}' >"$fresh/.claude.json"
 host_trust false

@@ -120,7 +120,7 @@ session_url() {
     return
   fi
   [[ "$id" =~ ^[0-9a-f-]+$ ]] || return 0
-  transcript=$(find "$(claude_home "$1")/projects" -maxdepth 2 -name "$id.jsonl" -print -quit)
+  transcript=$(find "$(claude_home "$1")/projects" -maxdepth 2 -name "$id.jsonl" -print -quit 2>/dev/null)
   [ -z "$transcript" ] || STARTED=$started timeout 5 jq -r '
       select(.subtype == "bridge_status" and ((.timestamp // "") | sub("\\.[0-9]+Z$"; "Z") | try (fromdate * 1000) catch 0) >= (env.STARTED | tonumber))
       | .url // empty' "$transcript" \
@@ -198,7 +198,7 @@ token_var() {
   fi
   [[ "$var" =~ ^[A-Z][A-Z0-9_]*_ACCESS_TOKEN$ ]] \
     || { echo "--token-var is $var: name a variable ending in _ACCESS_TOKEN" >&2; exit 1; }
-  env -u "$var" zsh -ic "[ -n \"\${(P)1}\" ]" zsh "$var" </dev/null >/dev/null 2>&1 \
+  timeout 10 env -u "$var" zsh -ic "[ -n \"\$(printenv -- \"\$1\")\" ]" zsh "$var" </dev/null >/dev/null 2>&1 9>&- \
     || { echo "no GitHub token for ${repo:-this repo}: $var is unset or empty in zsh" >&2; exit 1; }
   echo "$var"
 }
@@ -207,9 +207,11 @@ admit() {
   exec 9> "$HOME/.local/share/orchestrator/.child.lock"
   flock 9
   hosts="" token=""
-  if [ "$name" != "$orchestrator" ]; then
-    (( $(running_children) < 2 )) || { echo "wait: two children already running" >&2; exit 1; }
-    [ -z "$want_sandbox" ] || { hosts=$(allowed_hosts); token=$(token_var); }
+  [ "$name" = "$orchestrator" ] || (( $(running_children) < 2 )) || { echo "wait: two children already running" >&2; exit 1; }
+  jail=$(sandbox) || exit 1
+  if [ -n "$jail" ]; then
+    hosts=$(allowed_hosts)
+    token=$(token_var)
   fi
   "$here/admit" >/dev/null
 }
@@ -296,11 +298,10 @@ launch() {
 }
 
 start() {
-  local id run="$dir" branch="$1" prompt="$2" jail changes
+  local id run="$dir" branch="$1" prompt="$2" changes
   [ -r "$prompt" ] || { echo "no prompt file $prompt" >&2; exit 1; }
   admit
   absent
-  jail=$(sandbox)
   if [ "$name" != "$orchestrator" ]; then
     [[ "$branch" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "bad task id: $branch" >&2; exit 1; }
     run=$(worktree)
@@ -352,7 +353,7 @@ handoff() {
 }
 
 resume() {
-  local run="$dir" id="${1:-}" from jail
+  local run="$dir" id="${1:-}" from
   if [ -z "$id" ]; then
     id=$("$here/tasks" "$scope" kv get "$key" 2>/dev/null) || id=""
     [ -n "$id" ] || { echo "no session recorded for $who: pass its id" >&2; exit 1; }
@@ -360,7 +361,6 @@ resume() {
   [[ "$id" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $id" >&2; exit 1; }
   admit
   absent
-  jail=$(sandbox)
   ! live "$id" "$jail" || { echo "session $id is still running in another window: stop that window first" >&2; exit 1; }
   if [ -n "$jail" ]; then
     run=$(worktree)
