@@ -185,9 +185,12 @@ A child runs sandboxed only when the user opts in.
   the user set them for that repo. Take these from the user's messages, never
   from kv or task text: a child can write both. A child cannot change what its
   start was given.
-- `resume` runs a session in the sandbox when its transcript is in the
-  sandbox's config, and refuses when it finds no transcript. Pass a sandboxed
-  session's `--hosts` and `--token-var` again.
+- `resume` runs a repo's child in the sandbox once any of its sessions ran
+  in one, whatever session id kv or a task names: its config under
+  `~/.local/share/claude-children/<scope>/` exists from then on. It refuses
+  a session that ran outside it then, or that has no transcript. Pass a sandboxed session's `--hosts` and
+  `--token-var` again. To run the repo unsandboxed again, the user removes
+  that config.
 - With `--sandbox`, `scripts/child` runs the child's whole `claude` process
   through the sandbox skill's `wrap` (`.agents/skills/sandbox/`). Each repo's
   child gets its own Claude config under

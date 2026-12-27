@@ -11,8 +11,8 @@ link, trust and stop also take a window name
   handoff <repo dir> <prompt file>
                                  give the repo's running child its next task
   resume [<access>] <child> [<session id>]
-                                 by default, the session last recorded for it,
-                                 in the sandbox only if it ran in one
+                                 by default, the session last recorded for it;
+                                 in the sandbox once the repo's child ever ran in one
   link|trust|stop <child>
 --sandbox runs a repo's child in the sandbox skill's wrap. <access>, for a sandboxed child:
   --hosts '<host>...'            the hosts it reaches, or *; by default the wrap's list
@@ -360,7 +360,9 @@ resume() {
   fi
   [[ "$id" =~ ^[0-9a-f-]+$ ]] || { echo "bad session id: $id" >&2; exit 1; }
   if [ "$name" = "$orchestrator" ]; then :
-  elif has_transcript "$(jail_dir)/projects" "$id"; then
+  elif [ -e "$(jail_dir)" ] || [ -L "$(jail_dir)" ]; then
+    has_transcript "$(jail_dir)/projects" "$id" \
+      || { echo "session $id did not run in the sandbox that $who has used: start a new session, or have the user remove $(jail_dir)" >&2; exit 1; }
     want_sandbox=on
   elif has_transcript "$HOME/.claude/projects" "$id"; then
     [ -z "$want_hosts$want_token" ] || { echo "session $id ran outside the sandbox: drop --hosts and --token-var" >&2; exit 1; }
