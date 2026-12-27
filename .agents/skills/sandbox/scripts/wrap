@@ -90,7 +90,7 @@ cleanup() {
 }
 
 child() {
-  local repo worktree config cache common gitdir back command real target token name var kept allowed proxied=()
+  local repo worktree config cache common gitdir back command real target token name var kept allowed beads proxied=()
   repo=$(realpath -e "$1") worktree=$(realpath -e "$2") config=$(realpath -m "$3")
   if ! common=$(timeout 5 git -C "$worktree" rev-parse --path-format=absolute --git-common-dir) \
     || ! gitdir=$(timeout 5 git -C "$worktree" rev-parse --absolute-git-dir); then
@@ -123,6 +123,11 @@ child() {
     [[ "$token" =~ ^[A-Z][A-Z0-9_]*_ACCESS_TOKEN$ ]] \
       || { echo "SANDBOX_TOKEN_VAR is $token: name a variable ending in _ACCESS_TOKEN" >&2; exit 1; }
     [ -n "$(printenv -- "$token")" ] || { echo "no GitHub token for this repo: $token is unset or empty" >&2; exit 1; }
+  fi
+  beads=""
+  if [ -n "${BEADS_DIR:-}" ]; then
+    beads=$(realpath -e "$BEADS_DIR" 2>/dev/null) && [ -d "$beads" ] \
+      || { echo "BEADS_DIR is $BEADS_DIR: name an existing task store" >&2; exit 1; }
   fi
 
   mkdir -p "$HOME/.local/share/claude-children"
@@ -168,6 +173,13 @@ child() {
     bind --ro-bind "$common/$name"
   done
   bind --bind "$gitdir"
+
+  if [ -n "$beads" ]; then
+    [ -e "$beads.gate.lock" ] || (umask 077 && : >>"$beads.gate.lock")
+    bind --bind "$beads"
+    bind --bind "$beads.gate.lock"
+    args+=(--setenv BEADS_DIR "$beads")
+  fi
 
   if [ "$hosts" = "*" ]; then
     args+=(--share-net)

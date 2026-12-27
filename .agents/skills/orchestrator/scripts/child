@@ -304,6 +304,7 @@ launch() {
     -e "CHILD_MODE=$mode" -e "CHILD_NAME=$label" -e "CHILD_ID=$id" -e "CHILD_PROMPT=$prompt" \
     -e "CHILD_JAIL=$jail" -e "CHILD_REPO=$dir" -e "CHILD_WRAP=$here/../../sandbox/scripts/wrap" \
     -e "CHILD_HOSTS=$hosts" -e "CHILD_TOKEN_VAR=$token" \
+    -e "BEADS_DIR=$HOME/.local/share/orchestrator/$scope/.beads" \
     zsh -ic "$run_claude" 9>&-
   [ -z "$jail" ] || tmux set-option -w -t "$(target "$name")" @claude_home "$jail"
   link "$name"
